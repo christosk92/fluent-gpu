@@ -2879,6 +2879,9 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     internal static bool ShouldReleaseStencil(bool exists, long nowMs, long lastUseMs, ulong lastSubmitFence, ulong completedFence)
         => exists && nowMs - lastUseMs >= StencilIdleReleaseMs && lastSubmitFence <= completedFence;
 
+    /// <inheritdoc cref="IGpuDevice.HeapReleaseDue"/>
+    public bool HeapReleaseDue => _surfaces?.HeapExcess(GpuProfile.IsWeak) == true;
+
     /// <summary>Between-turns housekeeping on the render thread (<see cref="IGpuDevice.TrimIdleResources"/>): drain the tile
     /// pool's retired queue, retire idle free scratch, release an idle stencil surface. Everything it frees is rebuilt on demand
     /// and only touches resources nothing has used for seconds, so nothing visible changes. Never waits on the GPU: a resource

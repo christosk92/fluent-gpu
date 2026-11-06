@@ -216,6 +216,10 @@ internal sealed unsafe class SurfacePool : IDisposable
         }
     }
 
+    /// <summary>Empty heap capacity above the free-surface cap: the housekeeping pass should run right after this turn
+    /// (<see cref="TrimIdle"/> releases one heap per pass while the excess lasts).</summary>
+    public bool HeapExcess(bool weak) => _heaps is { } h && h.EmptyBytes > LayerTargetTrim.FreeScratchCapBytes(weak);
+
     /// <summary>Idle-path housekeeping on the wall clock (render thread, between turns): drain what the fence has passed and
     /// retire FREE scratch nothing has leased for <see cref="LayerTargetTrim.IdleMs"/>: an idle app runs no composite turn to
     /// age them. A retained derived result is left alone (re-drawing it is the point of keeping it). Returns the ms until it next
