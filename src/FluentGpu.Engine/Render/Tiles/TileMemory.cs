@@ -6,9 +6,10 @@ namespace FluentGpu.Render.Tiles;
 /// the driver: a fixed ~0.3 ms per release on the owner's UMA driver, whatever the size (<c>--fg heap-probe</c>: a 2 MiB tile
 /// 0.26–0.31 ms, a 16.5–33 MiB heap 0.2–0.4 ms), in bursts of 8–24 when a page's slots trim together — a 3–7 ms render turn.
 /// With <see cref="PlacedTiles"/> a tile texture is a PLACED resource in a pooled heap: freeing it returns its blocks to the
-/// pool and frees no memory (a placed release ~2 µs, a placed create ~5–13 µs). While the app composites, EMPTY heap capacity
-/// above the pool's free-surface cap (<c>LayerTargetTrim.FreeScratchCapBytes</c>: what the pool may keep of idle surfaces) is
-/// released one heap per housekeeping pass, after a present and never inside a turn (playback never goes idle, so keeping every
+/// pool and frees no memory (a placed release ~2 µs, a placed create ~5–13 µs). While the app composites, empty heaps are released
+/// while the heaps' free capacity (empty heaps + free runs inside partly used heaps) is above the pool's free-surface cap
+/// (<c>LayerTargetTrim.FreeScratchCapBytes</c>: what the pool may keep of idle surfaces), one heap per housekeeping pass right
+/// after the turn that freed it (<c>IGpuDevice.HeapReleaseDue</c>), never inside a turn (playback never goes idle, so keeping every
 /// empty heap until idle would hold the session's high-water mark: +289 MB measured while playing). Once the app has composited
 /// nothing for <see cref="HeapIdleReleaseMs"/>, every empty heap is released, one per idle tick, after an idle compaction has
 /// moved the sparsest heap's tiles into the others.

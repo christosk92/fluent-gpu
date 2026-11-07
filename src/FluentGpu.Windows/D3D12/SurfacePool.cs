@@ -216,9 +216,10 @@ internal sealed unsafe class SurfacePool : IDisposable
         }
     }
 
-    /// <summary>Empty heap capacity above the free-surface cap: the housekeeping pass should run right after this turn
-    /// (<see cref="TrimIdle"/> releases one heap per pass while the excess lasts).</summary>
-    public bool HeapExcess(bool weak) => _heaps is { } h && h.EmptyBytes > LayerTargetTrim.FreeScratchCapBytes(weak);
+    /// <summary>The heaps' free capacity (empty heaps plus the free runs inside partly used ones) is above the free-surface cap and
+    /// an empty heap can go: the housekeeping pass should run right after this turn (<see cref="TrimIdle"/> releases one heap per
+    /// pass while the excess lasts).</summary>
+    public bool HeapExcess(bool weak) => _heaps is { } h && h.EmptyCount > 0 && h.HeldBytes - h.UsedBytes > LayerTargetTrim.FreeScratchCapBytes(weak);
 
     /// <summary>Idle-path housekeeping on the wall clock (render thread, between turns): drain what the fence has passed and
     /// retire FREE scratch nothing has leased for <see cref="LayerTargetTrim.IdleMs"/>: an idle app runs no composite turn to
@@ -239,16 +240,17 @@ internal sealed unsafe class SurfacePool : IDisposable
         if (_heaps is { } heaps && heaps.EmptyCount > 0)
         {
             // EMPTY heaps: all of them go once the app has composited nothing for HeapIdleReleaseMs (one per idle tick); while it
-            // composites, only the empty capacity above the pool's free-surface cap, one heap per pass —
+            // composites, only while the heaps' free capacity (empty heaps + free runs inside partly used ones) is above the pool's
+            // free-surface cap (so the heaps hold at most that much more than their live surfaces, as the committed pool), one heap per pass —
             // and the pass runs again right after the next turn while the excess lasts. A driver release costs ~0.2–0.4 ms: it
             // runs after a present, never inside a turn, never two at once (today's trims released 8–24 textures in one turn).
             long quiet = nowMs - Volatile.Read(ref _lastFrameMs);
             bool idle = quiet >= FluentGpu.Render.Tiles.TileMemory.HeapIdleReleaseMs;
             long cap = LayerTargetTrim.FreeScratchCapBytes(weak);
-            if (idle || heaps.EmptyBytes > cap)
+            if (idle || heaps.HeldBytes - heaps.UsedBytes > cap)
             {
                 heaps.ReleaseOneEmpty();
-                if (idle ? heaps.EmptyCount > 0 : heaps.EmptyBytes > cap)
+                if (heaps.EmptyCount > 0 && (idle || heaps.HeldBytes - heaps.UsedBytes > cap))
                     next = Math.Min(next, idle ? FluentGpu.Render.Tiles.TileMemory.HeapReleaseSpacingMs : 1);
             }
             if (!idle && heaps.EmptyCount > 0) next = Math.Min(next, FluentGpu.Render.Tiles.TileMemory.HeapIdleReleaseMs - quiet);
