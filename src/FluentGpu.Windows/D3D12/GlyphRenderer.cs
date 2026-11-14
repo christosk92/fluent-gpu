@@ -152,10 +152,12 @@ internal readonly struct RunKey : IEquatable<RunKey>
 /// </summary>
 internal sealed unsafe class GlyphRenderer : IDisposable
 {
-    // Start with 2048² R8 (4 MiB each CPU/GPU); grow once to the former 4096² capacity during preflight,
-    // before any instance or upload is recorded. Four subpixel phases are unchanged. No automatic shrink:
-    // multilingual/zoom navigation must not repeatedly discard useful coverage. Uploads remain dirty-row bands.
-    private const int InitialAtlasEdge = 2048;
+    // Start with 1024² R8 (1 MiB each CPU/GPU) and DOUBLE during preflight (1024 → 2048 → 4096), before any instance or
+    // upload is recorded: the expansion keeps every packed cell where it is, so growing never re-rasterizes a glyph. An app
+    // pays for the coverage its text actually needs - an empty window's few dozen cells used to pin a 4 MiB texture and a
+    // 4 MiB mirror (and a UMA driver keeps the high-water of what was ever allocated). Four subpixel phases are unchanged.
+    // No automatic shrink: multilingual/zoom navigation must not repeatedly discard useful coverage. Uploads remain dirty-row bands.
+    private const int InitialAtlasEdge = 1024;
     private const int MaximumAtlasEdge = 4096;
     private int ATLAS => _atlas.Size;
 
@@ -206,12 +208,14 @@ internal sealed unsafe class GlyphRenderer : IDisposable
     // latent at frame latency 1, live at 2. Each bank holds a CONTIGUOUS full-width row band of the atlas (never the
     // whole atlas), so a bank of R rows costs R·ATLAS bytes and grows only when a frame actually needs more.
     private readonly ID3D12Resource*[] _texUpload = new ID3D12Resource*[FrameCount];
-    // Rows each bank can stage. 1024 rows = 4 MiB: a COLD first frame of an app shell rasterizes ~400–700 rows of
-    // shelves (one shelf per (size, weight) ≈ SubPixelPhases × the ink height), so this lands a first paint whole
-    // without a growth round-trip. The cap is 2048 rows = 8 MiB per bank: a frame that dirties more than that (a
+    // Rows each bank can stage. Banks start at the warm floor (256 rows): a COLD first frame of an app shell rasterizes
+    // hundreds of rows of shelves (one shelf per (size, weight) ≈ SubPixelPhases × the ink height), and EndPreparation sizes
+    // the frame's bank to exactly that band before any copy is recorded, so the first paint still lands whole without a
+    // growth round-trip - and an app whose first paint needs a few rows never allocates a cold reserve it does not use (it
+    // was 3 × 1024 rows up front, which a UMA driver then keeps as its high-water). The cap is 2048 rows per bank: a frame that dirties more than that (a
     // generational reset re-rasterizing a huge working set) drains across two frames, arming a repaint — bounded
     // memory beats a bank permanently ratcheted to the full 16 MiB atlas.
-    // After the existing clean-frame window, the warm floor is 256 rows (1 MiB/bank): 9 MiB less pinned upload
+    // After the existing clean-frame window, the warm floor is 256 rows (256 × the atlas edge bytes per bank): 9 MiB less pinned upload
     // memory across three banks. New demands grow again through the unchanged clamped-upload healing path.
     private const int InitialStagingRows = GlyphStagingPolicy.InitialRows;
     private const int MaxStagingRows = GlyphStagingPolicy.MaxRows;
@@ -688,9 +692,14 @@ float4 PSMain(VSOutG i) : SV_Target
     /// or kept as a faithful retained tile).</summary>
     private void PackOrReset(ref GlyphEntry e, ReadOnlySpan<byte> src, int w, int h)
     {
-        if (_preparing && !_growthFailed && ATLAS < MaximumAtlasEdge && !_atlas.CanPack(w, h)
-            && w <= MaximumAtlasEdge - 2 && h <= MaximumAtlasEdge - 2)
+        // Double until the cell fits (or the atlas is at its maximum): each step keeps every packed cell in place.
+        while (_preparing && !_growthFailed && ATLAS < MaximumAtlasEdge && !_atlas.CanPack(w, h)
+               && w <= MaximumAtlasEdge - 2 && h <= MaximumAtlasEdge - 2)
+        {
+            int before = ATLAS;
             TryGrowAtlas();
+            if (ATLAS == before) break;
+        }
         // A single glyph larger than the whole atlas can never pack — blank it without arming a reset, or an
         // oversized glyph would trigger a full cache flush every single frame it is on screen.
         if (w + 2 > ATLAS || h + 2 > ATLAS)
@@ -1616,7 +1625,7 @@ float4 PSMain(VSOutG i) : SV_Target
 
     // ── GPU resources ─────────────────────────────────────────────────────────
     /// <summary>Cold glyph preparation is before command-list reset, image-upload fence stamps, and all instance
-    /// emission. The callback drains the whole device only for the single 2048-to-4096 growth transition.</summary>
+    /// emission. The callback drains the whole device only for an atlas growth step (1024 → 2048 → 4096).</summary>
     internal void BeginPreparation(Action growthFence)
     {
         if (_preparing || _cursor != 0 || _gradCursor != 0)
@@ -1651,15 +1660,17 @@ float4 PSMain(VSOutG i) : SV_Target
         ID3D12DescriptorHeap* heap = null;
         var uploads = new ID3D12Resource*[FrameCount];
         GlyphAtlasStore candidate;
+        int edge = Math.Min(MaximumAtlasEdge, ATLAS * 2);
+        int[] bankRows = new int[FrameCount];
         try
         {
             try
             {
-                candidate = _atlas.CreateExpanded(MaximumAtlasEdge);
+                candidate = _atlas.CreateExpanded(edge);
                 D3D12_HEAP_PROPERTIES hp = default; hp.Type = D3D12_HEAP_TYPE.D3D12_HEAP_TYPE_DEFAULT;
                 D3D12_RESOURCE_DESC td = default;
                 td.Dimension = D3D12_RESOURCE_DIMENSION.D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-                td.Width = MaximumAtlasEdge; td.Height = MaximumAtlasEdge;
+                td.Width = (ulong)edge; td.Height = (uint)edge;
                 td.DepthOrArraySize = 1; td.MipLevels = 1; td.SampleDesc.Count = 1;
                 td.Format = DXGI_FORMAT.DXGI_FORMAT_R8_UNORM;
                 // Query BEFORE CreateCommittedResource, on the SAME desc (audit gpu mem-02): the device-reported
@@ -1669,8 +1680,8 @@ float4 PSMain(VSOutG i) : SV_Target
                     D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_COPY_DEST, null,
                     __uuidof<ID3D12Resource>(), (void**)&texture), "Grow glyph atlas");
                 D3D12MemoryDiagnostics.Track(texture,
-                    D3D12MemoryDiagnostics.NameOrUnknown("Glyph.AtlasTexture 4096x4096 R8", atlasBytes),
-                    atlasBytes != 0 ? atlasBytes : (ulong)MaximumAtlasEdge * MaximumAtlasEdge);
+                    D3D12MemoryDiagnostics.NameOrUnknown($"Glyph.AtlasTexture {edge}x{edge} R8", atlasBytes),
+                    atlasBytes != 0 ? atlasBytes : (ulong)edge * (ulong)edge);
                 D3D12_DESCRIPTOR_HEAP_DESC hd = default;
                 hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE.D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
                 hd.NumDescriptors = 1; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAGS.D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -1680,9 +1691,15 @@ float4 PSMain(VSOutG i) : SV_Target
                 sd.Format = td.Format; sd.ViewDimension = D3D12_SRV_DIMENSION.D3D12_SRV_DIMENSION_TEXTURE2D;
                 sd.Shader4ComponentMapping = 0x1688; sd.Anonymous.Texture2D.MipLevels = 1;
                 _device->CreateShaderResourceView(texture, &sd, heap->GetCPUDescriptorHandleForHeapStart());
+                // The growth frame re-lands every occupied row: its bank is sized to that band (EndPreparation still grows it if
+                // this frame packs more), never to the whole new atlas; the other banks keep the current row target.
+                int want = Math.Min(edge, _wantStagingRows);
+                int relanded = Math.Min(edge, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, candidate.OccupiedRowCount)));
                 for (int f = 0; f < FrameCount; f++)
-                    uploads[f] = CreateUpload(_device, (uint)(MaximumAtlasEdge *
-                        (f == _active ? MaximumAtlasEdge : GlyphStagingPolicy.WarmRows)), $"Glyph.AtlasUpload[{f}]");
+                {
+                    bankRows[f] = f == _active ? Math.Max(want, relanded) : want;
+                    uploads[f] = CreateUpload(_device, (uint)(edge * bankRows[f]), $"Glyph.AtlasUpload[{f}]");
+                }
             }
             catch (Exception ex) when (ex is OutOfMemoryException or InvalidOperationException)
             {
@@ -1703,7 +1720,7 @@ float4 PSMain(VSOutG i) : SV_Target
                 D3D12MemoryDiagnostics.Release(_texUpload[f], $"Glyph.AtlasUpload[{f}]");
                 _texUpload[f]->Release();
                 _texUpload[f] = uploads[f]; uploads[f] = null;
-                _stagingRows[f] = f == _active ? MaximumAtlasEdge : GlyphStagingPolicy.WarmRows;
+                _stagingRows[f] = bankRows[f];
             }
             _atlas = candidate;
             _texInitialized = false;

@@ -1,10 +1,11 @@
 namespace FluentGpu.Text;
 
-/// <summary>Glyph upload reserve sizing. Cold first paint keeps a generous bank; a warm, clean atlas returns it
-/// after the backend's submitted-frame idle window. Resource replacement still requires that bank's fence.</summary>
+/// <summary>Glyph upload reserve sizing. Banks start at the warm floor: the backend sizes a cold first paint's bank to
+/// the band it dirtied before recording any copy, so no generous reserve is allocated up front; a warm, clean atlas returns
+/// a grown bank after the backend's submitted-frame idle window. Resource replacement still requires that bank's fence.</summary>
 public static class GlyphStagingPolicy
 {
-    public const int InitialRows = 1024;
+    public const int InitialRows = WarmRows;
     public const int WarmRows = 256;
     public const int MaxRows = 2048;
 
