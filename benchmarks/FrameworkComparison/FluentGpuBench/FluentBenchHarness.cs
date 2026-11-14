@@ -14,6 +14,7 @@ internal static class FluentBenchHarness
     {
         // Harness entry: the device, window and app tree are live and the first frame has not been published yet.
         long harnessEntryQpc = Stopwatch.GetTimestamp();
+        MemReport.Mark("harness-entry");
         BenchOptions options = FluentBenchState.Options;
         var gpu = device as D3D12Device;
         bool rawCpu = !string.Equals(options.Pass, "cadence", StringComparison.OrdinalIgnoreCase);
@@ -61,6 +62,7 @@ internal static class FluentBenchHarness
 
         if (host.PublishSequence == 0) Frame();
         WaitForPublishedFrame();
+        MemReport.Mark("first-frame", host);
 
         if (BenchScenarios.IsDesktopDriven(options.Scenario))
         {
@@ -86,6 +88,7 @@ internal static class FluentBenchHarness
             FluentBenchState.PaintFrameId(i, Stopwatch.GetTimestamp(), logMutation: false);
             FluentBenchState.Mutate(i);
             Frame();
+            if (i == 0 || i == options.WarmupFrames - 1) MemReport.Mark("warmup " + i, host);
         }
 
         // `--fg alloc-types` attribution: AppHost drives AllocTypeProfiler.MaybeReport from its interactive loop, which
@@ -116,6 +119,7 @@ internal static class FluentBenchHarness
             cpuMs[i] = cpu;
             FluentPacingTrace.Record(i, t0, t1, host, device, host.LastStats, cpu);
             if (allocTypes) { AllocTypeProfiler.MaybeReport(); componentRenders += host.LastStats.ComponentsRendered; }
+            if (i is 0 or 100 or 500 || i == options.Iterations - 1) MemReport.Mark("iter " + i, host);
         }
         if (allocTypes)
             Console.Error.WriteLine($"[bench] componentRenders={componentRenders} over {options.Iterations} iterations " +
@@ -154,6 +158,7 @@ internal static class FluentBenchHarness
             "FluentGpu", version, options, start, stop, frameMs, cpuMs, allocated,
             process.WorkingSet64, process.PrivateMemorySize64, notes, coldStart);
         result.Write(options.OutputPath);
+        MemReport.WriteIfRequested(options.Scenario);
         BenchTrace.Log.PhaseStop("FluentGpu", options.Scenario, "measure", frameMs.Length, stop);
         BenchTrace.Log.ResultWritten("FluentGpu", options.Scenario, options.OutputPath);
     }

@@ -8,6 +8,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        MemReport.Mark("main");
         BenchOptions options = BenchOptions.Parse(args);
         FluentBenchState.Initialize(options);
         BenchTrace.Log.ProcessReady("FluentGpu", options.Scenario, options.RunId);
