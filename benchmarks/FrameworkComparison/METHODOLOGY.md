@@ -164,7 +164,9 @@ Cold-load scenarios (`startup`, `buttons-225`, `text-1125`) are single-shot: `fr
   framework code runs. It must not be a plain `static readonly` field: `beforefieldinit` defers initialization to first
   use, which for the FluentGPU harness is *after* the engine is already up, silently excluding bring-up. That defect
   existed through schema v3.
-- **Stop point, FluentGPU:** the render thread's acknowledgement of the first published frame (submit-confirmed).
+- **Stop point, FluentGPU:** the render thread's acknowledgement of the first published frame (submit-confirmed),
+  observed through `AppHost.WaitForPresent`, which the render thread wakes when `Present()` returns (before 2026-11-14 the
+  harness polled the acknowledgement on a 1 ms timer and every stop carried that poll).
 - **Stop point, WinUI 3:** the **second** `CompositionTarget.Rendering` callback. The first callback fires *before* the
   frame it belongs to is handed to the compositor, so stopping there is strictly earlier than FluentGPU's stop and is
   not a like-for-like comparison. By the second callback the first frame has been handed over.
@@ -184,7 +186,16 @@ Neither stop point is a *displayed* frame. Use the frame-ID probe or a camera fo
 - `cadence`: retains display pacing. PresentMon/WPR determines present-to-present intervals, missed refreshes, displayed
   FPS, and input/update-to-present latency. Never derive cadence from an app callback counter. `frameMs` is aggregated
   into "frame time" rows **only** on this pass; on the `cpu` pass FluentGPU suppresses vsync and the latency wait, so
-  its `frameMs` is a loop timing, not a frame time, and is never summarized.
+  its `frameMs` is a loop timing, not a frame time, and is never summarized. On this pass FluentGPU's `frameMs` is the
+  mutation to the render thread's present acknowledgement of that frame (`AppHost.WaitForPresent`, event-driven), and
+  WinUI's is the mutation to the next `CompositionTarget.Rendering` callback.
+- **Frame-loop cadence runs keep the window uncovered.** Both hosts pin their window topmost (no move, no activation,
+  `BenchWindowPin`) before the measured loop. A window that other windows cover completely is not on screen, and
+  FluentGPU parks it like a minimized one (no record, no present), so a covered run's iterations publish nothing and
+  return at once; WinUI keeps presenting a covered window. Before 2026-11-14 this was not done, and desktop activity
+  covered 7 of the 30 FluentGPU frame-loop runs of that day's cadence pass: their ~0 ms iterations pulled FluentGPU's pooled p50
+  under the refresh period and the cover transition became its worst frame (45.9 ms). The FluentGPU host notes
+  `unpresented=N` (iterations that published nothing); a valid run has 0.
 - allocation: managed allocated bytes per operation after warmup. WPR Heap/WinUI XAML traces are separate because the
   native frameworks and compositor allocate outside the managed heap. `GC.GetAllocatedBytesForCurrentThread` sees the
   **UI thread only** on both sides: FluentGPU's render thread and WinUI's compositor threads are invisible to it, and a
@@ -290,8 +301,8 @@ emitted PresentMon rows for `WinUIBench.exe`, so do not treat missing PresentMon
   separately rather than silently excluding them.
 - Optional FluentGPU `--pacing-trace path.jsonl` joins mutation/frame-ID, publish/present-ack, UI phases, DXGI/DWM
   stats, and phase-gate ceiling escapes without hot-path allocation after begin.
-- Phase-gate wake is an acknowledgement waitable waited with input + HR timer (not message-only). The two-refresh
-  liveness escape remains; every escape is counted (`PhaseGateCeilingEscapes`) and must appear in results/traces.
+- The phase gate was retired from the engine (compositor-tick pacing, 2026-08-18); the trace's two phase-gate columns
+  stay 0. The present acknowledgement the harness waits on is event-driven (`AppHost.WaitForPresent`).
 
 ### Smoothness acceptance (verified fixed rate)
 

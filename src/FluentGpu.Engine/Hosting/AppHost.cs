@@ -4462,6 +4462,40 @@ public sealed partial class AppHost : IDisposable
     public ulong RenderPresentSeq => (ulong)Volatile.Read(ref _lastPresentPublishSeq);
     /// <inheritdoc cref="RenderPresentSeq"/>
     public ulong LastPresentPublishSeq => RenderPresentSeq;
+
+    // The publication a UI-thread WaitForPresent is blocked on (0 = nobody waits). UI writes it (Interlocked: the arm must be
+    // ordered before the waiter's re-check of the ack), the render thread reads it in NotePresented AFTER its full-fenced ack
+    // write — the arm-then-recheck handshake of threading-render-seam §11.1.1, so an ack landing between the arm and the
+    // re-check is never missed.
+    private long _presentWaitSeq;
+
+    /// <summary>UI thread: block until publication <paramref name="publishSeq"/> (or a newer one that superseded it) has been
+    /// presented on this host's swapchain, the render thread failed, the window closed, or <paramref name="timeoutMs"/> passed.
+    /// True when it was presented. Event-driven: the render thread's present acknowledgement wakes the wait
+    /// (<see cref="IPlatformWindow.WakePresent"/>) the moment <c>Present()</c> returns, instead of the caller polling
+    /// <see cref="RenderPresentSeq"/> on a timer, whose quantum (and the timer's own wake latency) landed on every
+    /// measurement taken that way. Input is not pumped while it waits, so a caller that needs messages dispatched keeps
+    /// running frames. Inline and force-sync hosts present inside <see cref="RunFrame"/>, so it returns at once. A publication
+    /// whose submit was elided (byte-identical to the frame already on screen) is never acknowledged, so a wait for it ends at
+    /// the timeout, exactly as a poll of <see cref="RenderPresentSeq"/> would.</summary>
+    public bool WaitForPresent(ulong publishSeq, int timeoutMs)
+    {
+        if (publishSeq == 0 || RenderPresentSeq >= publishSeq) return true;
+        long deadline = Stopwatch.GetTimestamp() + (long)timeoutMs * Stopwatch.Frequency / 1000;
+        Interlocked.Exchange(ref _presentWaitSeq, (long)publishSeq);
+        try
+        {
+            while (RenderPresentSeq < publishSeq)
+            {
+                if (_renderFailed || _window.IsClosed) return false;
+                long left = deadline - Stopwatch.GetTimestamp();
+                if (left <= 0) return false;
+                _window.WaitForWork((int)Math.Max(1, (left * 1000 + Stopwatch.Frequency - 1) / Stopwatch.Frequency));
+            }
+            return true;
+        }
+        finally { Volatile.Write(ref _presentWaitSeq, 0); }
+    }
     /// <summary>Stopwatch/QPC stamp taken immediately after the last successful <c>Present()</c> returned. SUBMIT-confirmed,
     /// not vblank-confirmed — the panel had not scanned out yet. 0 before the first present.</summary>
     public long LastPresentQpc => Volatile.Read(ref _lastPresentQpc);
@@ -10116,7 +10150,10 @@ public sealed partial class AppHost : IDisposable
             if (missed > 0) Interlocked.Add(ref _missedVsyncsTotal, missed);
         }
         if (publishSeq != 0) Volatile.Write(ref _lastPresentPublishSeq, (long)publishSeq);
-        Interlocked.Increment(ref _presentedSequence);
+        Interlocked.Increment(ref _presentedSequence);   // full fence: the ack above is visible before the waiter read below
+        // A UI thread blocked in WaitForPresent on this publication (or an older one) wakes now, not at its timeout.
+        long waiting = Volatile.Read(ref _presentWaitSeq);
+        if (waiting != 0 && publishSeq != 0 && (long)publishSeq >= waiting) _window.WakePresent();
         // The one place the 60 Hz phase-lock is observable (§11.1.4): the interval between consecutive presents. The
         // gate sees only "publish owed a present", and in the locked state every publish IS presented — one refresh
         // late, forever. Present-thread-owned; the UI side only reads two volatile ints.

@@ -2301,6 +2301,14 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
         PostMessageW(_hwnd, 0u /* WM_NULL */, 0, 0);
     }
 
+    /// <summary>The present-ack wake (<see cref="IPlatformWindow.WakePresent"/>): signal the waitable only. No WM_NULL: a message
+    /// left in the queue would make every later <see cref="WaitForWork"/> of a waiter that does not pump return at once (the
+    /// wait is MWMO_INPUTAVAILABLE), which turns its wait into a spin until the next pump. SetEvent is thread-safe.</summary>
+    public void WakePresent()
+    {
+        if (_presentAckEvent != HANDLE.NULL) SetEvent(_presentAckEvent);
+    }
+
     /// <summary>The display clock the host paces production on (<see cref="IPlatformWindow.DisplayClock"/>): a
     /// snapshot of the compositor clock's tick seq + vblank instant. Unavailable until the first display-paced wait
     /// created the clock, or once the runtime probe ruled the export out (remote sessions).</summary>

@@ -732,6 +732,11 @@ internal static partial class Native
     [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
     [LibraryImport("user32.dll")] internal static partial nint WindowFromPoint(POINT point);
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] internal static partial bool IsIconic(nint hwnd);
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] internal static partial bool IsWindowVisible(nint hwnd);
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")] internal static partial int GetClassName(nint hwnd, ref ushort name, int max);
+    [LibraryImport("user32.dll")] internal static partial uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    [LibraryImport("dwmapi.dll")] internal static partial int DwmGetWindowAttribute(nint hwnd, uint attr, out int value, int size);
     [LibraryImport("user32.dll")] internal static partial nint GetAncestor(nint hwnd, uint flags);
     [LibraryImport("user32.dll")] internal static partial nint GetDC(nint hwnd);
     [LibraryImport("user32.dll")] internal static partial int ReleaseDC(nint hwnd, nint dc);

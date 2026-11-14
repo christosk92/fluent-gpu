@@ -343,6 +343,7 @@ public sealed partial class OffscreenWindow : IPlatformWindow
     private IPlatformWindow Model => Inner;
     public IRenderDisplayClock? CreateRenderDisplayClock() => Model.CreateRenderDisplayClock();
     public void Wake() => Model.Wake();
+    public void WakePresent() => Model.WakePresent();
     public DisplayClockSample DisplayClock => Model.DisplayClock;
     public long DisplayRefreshPeriodQpc => Model.DisplayRefreshPeriodQpc;
     public FluentGpu.Media.SizeI MonitorSizePx => Model.MonitorSizePx;

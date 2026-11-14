@@ -693,6 +693,14 @@ public interface IPlatformWindow : IDisposable
     /// </summary>
     void Wake() { }
 
+    /// <summary>
+    /// The present-ack wake (threading-render-seam §11.1.2): the render thread has presented a publication a UI-thread waiter
+    /// is blocked on (<c>AppHost.WaitForPresent</c>). Callable from any thread. Unlike <see cref="Wake"/> it posts no message:
+    /// Win32 only signals the waitable <see cref="WaitForWork"/> already includes, so a waiter that re-checks its condition after
+    /// every return wakes once, on the ack, instead of at its timeout. Defaults to <see cref="Wake"/>.
+    /// </summary>
+    void WakePresent() => Wake();
+
     /// <summary>The display clock the host paces production on: the compositor tick sequence and the QPC instant of the
     /// latest tick (a vblank). <see cref="DisplayClockSample.Available"/> is false when the backend has no usable
     /// compositor clock (headless; a remote session where the runtime probe ruled it out) — the host then software-paces.

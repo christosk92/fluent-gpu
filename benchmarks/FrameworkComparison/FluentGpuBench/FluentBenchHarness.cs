@@ -28,13 +28,10 @@ internal static class FluentBenchHarness
             host.RunFrame();
         }
 
-        void WaitForPublishedFrame()
-        {
-            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
-            while (host.PublishSequence != 0 && host.LastPresentPublishSeq < host.PublishSequence &&
-                   Stopwatch.GetTimestamp() < deadline && !window.IsClosed)
-                window.WaitForWork(1);
-        }
+        // The present acknowledgement of the newest publication, event-driven: the render thread wakes this wait when Present()
+        // returns (AppHost.WaitForPresent). It used to poll LastPresentPublishSeq on a 1 ms timer, so every frameMs carried the
+        // poll quantum plus the timer's wake latency (0.2 / 1.2 / 1.5 ms at p50 / p90 / p99 on 2026-11-14, 15 ms at worst).
+        void WaitForPublishedFrame() => host.WaitForPresent(host.PublishSequence, 2000);
 
         if (BenchScenarios.IsColdLoad(options.Scenario))
         {
@@ -115,7 +112,8 @@ internal static class FluentBenchHarness
             Frame();
             if (!rawCpu) WaitForPublishedFrame();
             long t1 = Stopwatch.GetTimestamp();
-            if (!rawCpu && host.PublishSequence == publishedBefore) unpresented++;
+            if (!rawCpu && host.PublishSequence == publishedBefore && unpresented++ == 0)
+                pinNote += $" firstUnpresented={i} " + BenchWindowPin.Describe(window.Handle.Value);
             BenchTrace.Log.MutationAck("FluentGpu", options.Scenario, i, t1);
             double cpu = CpuWork(host.LastStats);
             frameMs[i] = TicksToMs(t1 - t0);

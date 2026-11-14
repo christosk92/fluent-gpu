@@ -1563,13 +1563,20 @@ members close that:
 | Seam member | Contract |
 |---|---|
 | `PlatformWaitRequest.WakeOnDisplayClock` | A **request**, not a contract: end this wait on the display's clock as well as its usual sources. A backend without one (headless, a remote session where the probe fails) ignores it and the wall-clock timeout remains the pacer. |
-| `IPlatformWindow.WakePresent()` | The **phase-critical** wake: the render thread has presented a published frame. Defaults to `Wake()`, so a backend that draws no distinction is unchanged. |
+| `IPlatformWindow.WakePresent()` | The **present-ack** wake: the render thread has presented a publication a UI-thread waiter is blocked on. Defaults to `Wake()`, so a backend that draws no distinction is unchanged. |
 
-`WakePresent` exists because `Wake()` is the general-purpose cross-thread nudge — every `AppHost.Post`, every
-background producer reaches it — and it is an **auto-reset** signal: any of those producers firing just before
-an ack consumes the very signal the loop was going to be woken by. Win32 gives `WakePresent` its own event and
-posts no `WM_NULL` for it (at panel rate that would be 120 pointless messages a second through the WndProc);
-`OnRenderPresentAck` calls it instead of `Wake`.
+**Status (2026-11-14).** The phase gate this section describes was retired with the compositor-tick pacing of
+scroll-v3 (2026-08-18): production pacing is on the display tick, the UI no longer sleeps on acks, and the
+`WakePresent` seam was deleted with it. It is back with one narrow job. `AppHost.WaitForPresent(publishSeq, timeoutMs)`
+blocks a UI thread until a publication has been presented (a benchmark's mutation-to-present stop point, a probe
+waiting for its frame); it arms the publication it waits for with the arm-then-recheck handshake of §11.1.1
+(`Interlocked.Exchange` the arm, then re-read the ack), and `NotePresented` calls `WakePresent` after its full-fenced
+ack write **only when an armed waiter's publication has been presented**, so a loop that waits for nothing pays one
+volatile read per present and gets no extra wake. Win32 signals the waitable `WaitForWork` already includes and posts
+no `WM_NULL` (a message left unpumped makes every later `MWMO_INPUTAVAILABLE` wait of a waiter that does not pump
+return at once). Without it a waiter polled the ack on a 1 ms timer, and the poll quantum plus the timer's wake
+latency (0.2 / 1.2 / 1.5 ms at p50 / p90 / p99, 15 ms at worst, measured 2026-11-14) landed on every frame time
+measured that way.
 
 The Win32 display clock is `Win32CompositorClock`: one background thread (`fgpu-vblank`) parked in
 `DCompositionWaitForCompositorClock`, republishing each tick as an auto-reset event the message-loop wait
