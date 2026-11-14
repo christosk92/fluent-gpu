@@ -39,7 +39,7 @@ internal static unsafe class MemReport
     {
         var t = host.LastTileCensus;
         return string.Create(CultureInfo.InvariantCulture,
-            $" tiles: turn={t.Turn} slices={t.Slices} live={t.LiveTiles} resident={t.ResidentTiles} residentMiB={t.ResidentBytes / 1048576.0:0.0} budgetMiB={t.BudgetBytes / 1048576.0:0.0} visibleNeedMiB={t.VisibleNeedBytes / 1048576.0:0.0} sched={t.Scheduled} rastered={t.Rastered} evicted={t.Evicted} items={t.Items}");
+            $" tiles: turn={t.Turn} slices={t.Slices} live={t.LiveTiles} resident={t.ResidentTiles} residentMiB={t.ResidentBytes / 1048576.0:0.0} budgetMiB={t.BudgetBytes / 1048576.0:0.0} retainMiB={t.RetentionBytes / 1048576.0:0.0} visibleNeedMiB={t.VisibleNeedBytes / 1048576.0:0.0} sched={t.Scheduled} rastered={t.Rastered} evicted={t.Evicted} items={t.Items}");
     }
 
     internal static void WriteIfRequested(string label)

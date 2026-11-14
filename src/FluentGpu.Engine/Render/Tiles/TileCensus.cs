@@ -58,6 +58,8 @@ public readonly record struct TileCensus
     /// <summary>Σ surface bytes of every VISIBLE (order-0) tile requested this turn, resident or not — what this page
     /// needs to show without degrading. Compare with <see cref="BudgetBytes"/>.</summary>
     public long VisibleNeedBytes { get; init; }
+    /// <summary><see cref="SliceTable.RetentionBytes"/>: the cap resident tiles no turn asked for must stay inside.</summary>
+    public long RetentionBytes { get; init; }
     /// <summary>Group surfaces the backend rendered this turn (group-cache misses).</summary>
     public int GroupSurfaces { get; init; }
     /// <summary>Groups the backend re-drew from a retained surface this turn.</summary>
@@ -86,6 +88,7 @@ public readonly record struct TileCensus
         AcrylicFallbacks = record.AcrylicFallbacks,
         FreeFades = record.FreeFades,
         VisibleNeedBytes = table.VisibleNeedBytes,
+        RetentionBytes = table.RetentionBytes,
         GroupSurfaces = cache.GroupSurfaces,
         GroupCacheHits = cache.GroupCacheHits,
         RetainedBytes = cache.RetainedBytes,

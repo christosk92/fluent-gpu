@@ -120,6 +120,9 @@ internal sealed unsafe class SurfacePool : IDisposable
         _srvInc = _device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE.D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         D3D12MemoryDiagnostics.Track(_srvHeap, "Tiles.SrvHeap", (ulong)sh.NumDescriptors * _srvInc);
         if (FluentGpu.Render.Tiles.TileMemory.PlacedTiles) _heaps = new TileHeapPool(device);
+        // The slice table's retention cap rounds to one pooled heap (eight full tiles): a tile no turn asked for may use the
+        // room a heap already holds, never make the pool create another. Committed tiles have no granule.
+        FluentGpu.Render.Tiles.TileBudget.RetentionGranuleBytes = _heaps is null ? 0 : TileHeapPool.TilesPerHeap * FluentGpu.Render.Tiles.TileBudget.TileBytes;
     }
 
     public ID3D12DescriptorHeap* SrvHeap => _srvHeap;

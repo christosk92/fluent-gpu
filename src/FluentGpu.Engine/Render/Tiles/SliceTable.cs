@@ -49,7 +49,9 @@ public readonly record struct TilePlacement(TileKey Key, int Surface, int W = Ti
 /// <see cref="TileBudget.TileBytes"/>, an effect slice's tile only its content's bucketed region
 /// (<see cref="LayerTargetBucket.Dim"/>). A visible (order 0) tile is NEVER evicted in the frame it is visible. Eviction
 /// is LRU weighted by distance from the slice's viewport, tiles not needed this frame first (off-coverage/out-of-window),
-/// then the behind row, then the ahead band. A slice whose visible tiles cannot all be made resident within the budget
+/// then the behind row, then the ahead band. A tile no turn asked for keeps its surface only inside the turn working set's
+/// high-water (<see cref="RetentionBytes"/>): it never makes the surface pool grow past what the requested tiles themselves
+/// needed. A slice whose visible tiles cannot all be made resident within the budget
 /// is <see cref="IsDegraded">Degraded</see> for the frame: none of its tiles are rastered and the backend draws it directly
 /// (today's cost, never blank). A tile idle for <see cref="IdleEvictFrames"/> turns is evicted (its surface returns to the
 /// pool).</para>
@@ -241,6 +243,16 @@ public sealed partial class SliceTable
         }
     }
 
+    /// <summary>The retention cap: the high-water of the bytes every turn REQUESTED (visible + ahead band + behind row, resident
+    /// or not), rounded up to <see cref="TileBudget.RetentionGranuleBytes"/> (the backend's pool granule, so a cache tile may
+    /// use the room a pool block already holds). A resident tile no turn asked for (a row scrolled away, a tile out of the
+    /// window) keeps its surface only while the resident set stays inside this cap: acquiring a surface past it evicts such
+    /// a tile first instead of growing the pool. The tile budget still bounds the requested set itself. The cache used to
+    /// fill the whole budget (48 MiB at a 1800x1080 window) with rows a fast scroll had left for good, and a UMA driver
+    /// keeps the high-water of what was ever allocated as process memory. Reset by <see cref="EvictAll"/>.</summary>
+    public long RetentionBytes => _retainBytes;
+    private long _retainBytes;
+
     public bool IsLive(int sliceId) => (uint)sliceId < (uint)SliceCap && _live[sliceId];
     public bool IsDegraded(int sliceId) => (uint)sliceId < (uint)SliceCap && _degraded[sliceId];
 
@@ -308,6 +320,7 @@ public sealed partial class SliceTable
     /// "blank tile" state to present. Follow with <see cref="TrimFreeSlotsNow"/> to hand the textures back. Returns the tiles evicted.</summary>
     public int EvictAll()
     {
+        _retainBytes = 0;   // the working set restarts from what the restored window asks for
         int n = 0;
         for (int t = 0; t < _usedHigh; t++)
         {
@@ -630,6 +643,7 @@ public sealed partial class SliceTable
     {
         count = 0;
         if (budgetBytes < 0) budgetBytes = 0;
+        NoteRequested();
 
         // A budget lowered live: shed tiles no longer needed until within budget (visible ones are never shed).
         while (_residentBytes > budgetBytes)
@@ -670,6 +684,18 @@ public sealed partial class SliceTable
             _trimList[_trimCount++] = s;
             _trimmedTotal++;
         }
+    }
+
+    /// <summary>Raise <see cref="RetentionBytes"/> to this turn's requested bytes (every pending tile, any order).</summary>
+    private void NoteRequested()
+    {
+        long b = 0;
+        for (int i = 0; i < _n0; i++) b += BytesOf(_tiles[_pend0[i]]);
+        for (int i = 0; i < _n1; i++) b += BytesOf(_tiles[_pend1[i]]);
+        for (int i = 0; i < _n2; i++) b += BytesOf(_tiles[_pend2[i]]);
+        long granule = TileBudget.RetentionGranuleBytes;
+        if (granule > 0) b = (b + granule - 1) / granule * granule;
+        if (b > _retainBytes) _retainBytes = b;
     }
 
     private void ResolveVisibleRun(int a, int b, int s, long budgetBytes, Span<TileRaster> raster, ref int count)
@@ -912,6 +938,15 @@ public sealed partial class SliceTable
     private bool Acquire(int t, long budgetBytes, int minVictimClass)
     {
         long bytes = BytesOf(_tiles[t]);
+        // A tile no turn asked for holds its surface only inside the retention cap: past it, it gives the surface up before
+        // the pool grows for this one (and before any requested tile is considered as a victim below).
+        long cap = _retainBytes < budgetBytes ? _retainBytes : budgetBytes;
+        while (_residentBytes + bytes > cap)
+        {
+            int v = PickVictim(minClass: 3);
+            if (v < 0) break;
+            Evict(v);
+        }
         while (_freeCount == 0 || _residentBytes + bytes > budgetBytes)
         {
             int v = PickVictim(minVictimClass);

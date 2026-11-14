@@ -22,7 +22,9 @@ internal sealed unsafe class TileHeapPool
     /// <summary>A full 1024x512 BGRA8 tile occupies 33 blocks on the owner's driver (2 MiB + 64 KiB): a heap holds exactly eight
     /// (16.5 MiB). Small enough that the free runs of the one partly filled heap a compacted rest keeps stay small; a heap's
     /// create / release costs ~0.1-0.4 ms (the --fg heap-probe), so more heaps cost nothing that matters.</summary>
-    public const int BlocksPerHeap = 8 * 33;
+    public const int BlocksPerHeap = TilesPerHeap * 33;
+    /// <summary>Full 1024x512 BGRA8 tiles one heap holds (the slice table's retention granule).</summary>
+    public const int TilesPerHeap = 8;
     public const ulong HeapBytes = BlockBytes * BlocksPerHeap;
     private const int Words = (BlocksPerHeap + 63) / 64;
 

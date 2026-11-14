@@ -85,6 +85,17 @@ public static class TileBudget
         set { if (value >= 0.0 && double.IsFinite(value)) { Volatile.Write(ref s_ceilingCoverMultiplier, value); Bump(); } }
     }
 
+    private static long s_retentionGranuleBytes;
+
+    /// <summary>The backend's surface-pool granule in table bytes (the D3D12 backend sets eight full tiles: one pooled heap).
+    /// <see cref="SliceTable.RetentionBytes"/> rounds the requested high-water up to it, so tiles no turn asked for may use the
+    /// room the pool already holds but never make it grow. 0 (the default, a headless table) = no rounding.</summary>
+    public static long RetentionGranuleBytes
+    {
+        get => Volatile.Read(ref s_retentionGranuleBytes);
+        set { Volatile.Write(ref s_retentionGranuleBytes, value > 0 ? value : 0); Bump(); }
+    }
+
     /// <summary>Bumped on every tunable write.</summary>
     public static uint Version => (uint)Volatile.Read(ref s_version);
 
