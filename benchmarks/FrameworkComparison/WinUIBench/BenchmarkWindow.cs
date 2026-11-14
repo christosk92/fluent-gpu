@@ -15,6 +15,7 @@ namespace WinUIBench;
 internal sealed partial class BenchmarkWindow : Window
 {
     private readonly BenchOptions _options;
+    private string _pinNote = "";
     private readonly FrameworkElement _root;
     private readonly double[] _frameMs;
     private readonly double[] _cpuMs;
@@ -102,6 +103,8 @@ internal sealed partial class BenchmarkWindow : Window
         if (BenchScenarios.IsColdLoad(_options.Scenario) ||
             string.Equals(_options.Pass, "cadence", StringComparison.OrdinalIgnoreCase))
         {
+            // Frame-loop cadence runs keep the window uncovered (BenchWindowPin), exactly as the FluentGPU host does.
+            if (!BenchScenarios.IsColdLoad(_options.Scenario)) _pinNote = " " + BenchWindowPin.PinTopmost(_hwnd);
             CompositionTarget.Rendering += OnRendering;
             return;
         }
@@ -162,7 +165,7 @@ internal sealed partial class BenchmarkWindow : Window
             if (_completed == _frameMs.Length)
             {
                 Finish(now, GC.GetAllocatedBytesForCurrentThread() - _allocationStart,
-                    "Display-paced pass; frameMs is mutation to the next CompositionTarget.Rendering callback. PresentMon/WPR owns displayed cadence and GPU time.");
+                    "Display-paced pass; frameMs is mutation to the next CompositionTarget.Rendering callback. PresentMon/WPR owns displayed cadence and GPU time." + _pinNote);
                 return;
             }
         }

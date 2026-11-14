@@ -93,6 +93,10 @@ internal static class FluentBenchHarness
         // the switch is off in every measured run, and the check is a cached bool.
         bool allocTypes = FluentGpu.Hosting.EngineSwitches.AllocTypes;
         long componentRenders = 0;
+        // Cadence: keep the window uncovered (BenchWindowPin, the same call the WinUI host makes). A covered window parks, so
+        // its iterations would publish nothing and return at once; `unpresented` counts any that still did (it must be 0).
+        string pinNote = rawCpu ? "" : " " + BenchWindowPin.PinTopmost(window.Handle.Value);
+        int unpresented = 0;
 
         FluentPacingTrace.Begin(options.PacingTracePath, options.Iterations, host);
         var frameMs = new double[options.Iterations];
@@ -107,9 +111,11 @@ internal static class FluentBenchHarness
             BenchTrace.Log.MutationStart("FluentGpu", options.Scenario, i, t0);
             FluentBenchState.PaintFrameId(i, t0, logMutation: true);
             FluentBenchState.Mutate(i + options.WarmupFrames);
+            ulong publishedBefore = host.PublishSequence;
             Frame();
             if (!rawCpu) WaitForPublishedFrame();
             long t1 = Stopwatch.GetTimestamp();
+            if (!rawCpu && host.PublishSequence == publishedBefore) unpresented++;
             BenchTrace.Log.MutationAck("FluentGpu", options.Scenario, i, t1);
             double cpu = CpuWork(host.LastStats);
             frameMs[i] = TicksToMs(t1 - t0);
@@ -123,10 +129,14 @@ internal static class FluentBenchHarness
         long stopQpc = Stopwatch.GetTimestamp();
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
         FluentPacingTrace.WriteIfEnabled();
+        // `--fg ledger=PATH` (diagnostic only, never passed by the runner): the interactive loop dumps the frame ledger on
+        // exit, which DiagnosticRun replaces, so the harness dumps it here. Joined to the pacing trace by publish seq.
+        if (FluentGpu.Hosting.EngineSwitches.Ledger) FluentGpu.Hosting.FrameLedger.DumpIfRequested();
         string notes = rawCpu
             ? "Vsync and the swap-chain latency wait were suppressed; cpuWorkMs excludes fence/present waits."
             : "Display-paced cadence pass; frameMs includes presentation pacing.";
         if (FluentBenchState.ScrollValidityNote() is { } scroll) notes += " " + scroll;
+        if (!rawCpu) notes += pinNote + $" unpresented={unpresented}.";
         WriteResult(options, start, stopQpc, frameMs, cpuMs, allocated, notes);
         return true;
     }
