@@ -770,6 +770,10 @@ public sealed partial class AnimEngine
     {
         if (s_motionDiag) Console.Error.WriteLine($"[motion-diag] CancelStructuralAll flipNodes={flipNodes.Count}");
         for (int i = 0; i < flipNodes.Count; i++)
+        {
+            // A transition that animates through a resize keeps its rows: a Reflow re-solves its layout every tick, so it holds no stale size.
+            if (TryGetTransition(flipNodes[i], out var t) && t.AnimateDuringResize) continue;
             SnapStructuralToLayout(flipNodes[i]);
+        }
     }
 }
