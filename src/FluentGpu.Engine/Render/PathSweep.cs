@@ -40,8 +40,8 @@ public static class PathSweep
         }
     }
 
-    // Reusable UI-thread-only scratch (cold path — a tessellation cache MISS, never a frame hot phase; the exact
-    // precedent this repo already accepts for cold-path allocation is IconRaster's per-call crossing list).
+    // Reusable scratch on the recording thread. A cache MISS is a frame hot phase while a PathEl.Morph re-tessellates
+    // every frame, so a sweep allocates nothing once these have grown to the largest path seen (never shrunk).
     private sealed class Scratch
     {
         public readonly List<PathVertex> Vtx = new(256);
@@ -61,7 +61,22 @@ public static class PathSweep
         // this Scratch.
         public readonly List<float> RailScratch1 = new(4), RailScratch2 = new(4);
         public readonly List<uint> RailPoly = new(8);
-        public void Clear() { Vtx.Clear(); Idx.Clear(); Edges.Clear(); Ys.Clear(); Active.Clear(); TrapDedup.Clear(); }
+        // Contour Y-extrema as parallel (Y, X) arrays sorted by (Y, X) and deduplicated (the former
+        // Dictionary<float, List<float>>), searched by Y. ExtremaCount entries are live.
+        public float[] ExtremaY = new float[64], ExtremaX = new float[64];
+        public int ExtremaCount;
+        // Per-band edge adds/removes in CSR form: band b's edges are List[Start[b] .. Start[b + 1]) in ascending edge order.
+        public int[] AddStart = new int[65], AddList = new int[128], RemStart = new int[65], RemList = new int[128];
+        // EmitBand's midpoint order (keys sorted together with the active indices they belong to).
+        public double[] BandKeys = new double[64];
+        public int[] BandOrder = new int[64];
+        public void Clear() { Vtx.Clear(); Idx.Clear(); Edges.Clear(); Ys.Clear(); Active.Clear(); TrapDedup.Clear(); ExtremaCount = 0; }
+    }
+
+    private static T[] Room<T>(ref T[] a, int n)
+    {
+        if (a.Length < n) a = new T[Math.Max(n, a.Length * 2)];
+        return a;
     }
     private static readonly Scratch s_scratch = new();
 
@@ -214,7 +229,7 @@ public static class PathSweep
         // contour IS active) legitimately splits at that same point — a geometrically-correct-but-topologically-
         // cracked mesh (a T-junction: a vertex sitting in the strict interior of an unrelated triangle's edge).
         // Registering these up front lets EmitTrapezoid split ANY edge that would otherwise pass through one.
-        Dictionary<float, List<float>>? extrema = null;
+        int ec = 0;
         for (int c = 0; c < starts.Length; c++)
         {
             int off = starts[c], n = counts[c];
@@ -225,58 +240,75 @@ public static class PathSweep
                 bool isMin = cur.Y <= prev.Y && cur.Y <= next.Y && (cur.Y < prev.Y || cur.Y < next.Y);
                 bool isMax = cur.Y >= prev.Y && cur.Y >= next.Y && (cur.Y > prev.Y || cur.Y > next.Y);
                 if (!isMin && !isMax) continue;
-                extrema ??= new Dictionary<float, List<float>>();
-                if (!extrema.TryGetValue(cur.Y, out var xs)) extrema[cur.Y] = xs = new List<float>();
-                if (!xs.Contains(cur.X)) xs.Add(cur.X);
+                Room(ref s.ExtremaY, ec + 1)[ec] = cur.Y;
+                Room(ref s.ExtremaX, ec + 1)[ec] = cur.X;
+                ec++;
             }
         }
+        // Sort by Y (primitive keys: the intrinsic sort, no allocation), then each equal-Y run by X (runs are a handful
+        // of points) and drop exact duplicates: one Y's split points become a contiguous, left-to-right run.
+        Span<float> ey = s.ExtremaY.AsSpan(0, ec), exs = s.ExtremaX.AsSpan(0, ec);
+        ey.Sort(exs);
+        for (int i = 1; i < ec; i++)
+            for (int j = i; j > 0 && ey[j] == ey[j - 1] && exs[j] < exs[j - 1]; j--)
+                (exs[j], exs[j - 1]) = (exs[j - 1], exs[j]);
+        int ex = 0;
+        for (int i = 0; i < ec; i++)
+            if (ex == 0 || ey[i] != ey[ex - 1] || exs[i] != exs[ex - 1]) { ey[ex] = ey[i]; exs[ex] = exs[i]; ex++; }
+        s.ExtremaCount = ex;
 
-        s.Ys.Sort();
+        // Keys-with-items is the sort that allocates nothing here (List<double>.Sort and Span<double>.Sort both cost 56 B a
+        // call); the items are throwaway (BandOrder is rewritten by every EmitBand).
+        CollectionsMarshal.AsSpan(s.Ys).Sort(Room(ref s.BandOrder, s.Ys.Count).AsSpan(0, s.Ys.Count));
         // Dedup in place.
         int m = 0;
         for (int i = 0; i < s.Ys.Count; i++)
         {
             if (i == 0 || s.Ys[i] - s.Ys[m - 1] > 1e-9) { s.Ys[m] = s.Ys[i]; m++; }
         }
-        var boundaries = new double[m];
-        for (int i = 0; i < m; i++) boundaries[i] = s.Ys[i];
         if (m < 2) return;
+        ReadOnlySpan<double> boundaries = CollectionsMarshal.AsSpan(s.Ys)[..m];
 
+        // Each edge joins the active set at the band its Y0 opens and leaves after the band its Y1 closes (CSR by band,
+        // ascending edge order within a band: the order the former per-band lists held).
         int edgeCount = s.Edges.Count;
-        var lo = new int[edgeCount];
-        var hi = new int[edgeCount];
-        for (int e = 0; e < edgeCount; e++)
-        {
-            lo[e] = LowerBound(boundaries, s.Edges[e].Y0);
-            hi[e] = LowerBound(boundaries, s.Edges[e].Y1);
-        }
-
         int bandCount = m - 1;
-        var addsAt = new List<int>[bandCount];
-        var removesAt = new List<int>[bandCount];
+        int[] addStart = Room(ref s.AddStart, bandCount + 1), remStart = Room(ref s.RemStart, bandCount + 1);
+        int[] addList = Room(ref s.AddList, edgeCount), remList = Room(ref s.RemList, edgeCount);
+        Array.Clear(addStart, 0, bandCount + 1);
+        Array.Clear(remStart, 0, bandCount + 1);
         for (int e = 0; e < edgeCount; e++)
         {
-            int a = lo[e], h = hi[e];
-            if (a < bandCount) (addsAt[a] ??= new List<int>()).Add(e);
-            if (h - 1 >= 0 && h - 1 < bandCount) (removesAt[h - 1] ??= new List<int>()).Add(e);
+            int a = LowerBound(boundaries, s.Edges[e].Y0), h = LowerBound(boundaries, s.Edges[e].Y1);
+            if (a < bandCount) addStart[a + 1]++;
+            if (h - 1 >= 0 && h - 1 < bandCount) remStart[h]++;
         }
+        for (int b = 0; b < bandCount; b++) { addStart[b + 1] += addStart[b]; remStart[b + 1] += remStart[b]; }
+        for (int e = 0; e < edgeCount; e++)
+        {
+            int a = LowerBound(boundaries, s.Edges[e].Y0), h = LowerBound(boundaries, s.Edges[e].Y1);
+            // addStart[a] / remStart[h - 1] walk forward as their band fills, ending at the next band's start.
+            if (a < bandCount) addList[addStart[a]++] = e;
+            if (h - 1 >= 0 && h - 1 < bandCount) remList[remStart[h - 1]++] = e;
+        }
+        // The fill pass advanced every start to the next band's: shift back down one band.
+        for (int b = bandCount; b > 0; b--) { addStart[b] = addStart[b - 1]; remStart[b] = remStart[b - 1]; }
+        addStart[0] = 0; remStart[0] = 0;
 
         s.Active.Clear();
         for (int band = 0; band < bandCount; band++)
         {
-            var adds = addsAt[band];
-            if (adds != null) foreach (int e in adds) s.Active.Add(e);
+            for (int i = addStart[band]; i < addStart[band + 1]; i++) s.Active.Add(addList[i]);
 
             double y0 = boundaries[band], y1 = boundaries[band + 1];
             if (y1 - y0 > 1e-12 && s.Active.Count > 0)
-                EmitBand(s, y0, y1, s.Active, rule, 0, deviceScale, extrema);
+                EmitBand(s, y0, y1, s.Active, rule, 0, deviceScale);
 
-            var rem = removesAt[band];
-            if (rem != null) foreach (int e in rem) s.Active.Remove(e);
+            for (int i = remStart[band]; i < remStart[band + 1]; i++) s.Active.Remove(remList[i]);
         }
     }
 
-    private static int LowerBound(double[] sorted, double v)
+    private static int LowerBound(ReadOnlySpan<double> sorted, double v)
     {
         int lo = 0, hi = sorted.Length;
         while (lo < hi)
@@ -291,17 +323,18 @@ public static class PathSweep
     // between y0 and y1, they cross somewhere inside — split the band at (an estimate of) that crossing y and recurse.
     // Depth-capped and always converges to SOME emission (never a crash) — the design brief's alternative to a global
     // Bentley–Ottmann event queue.
-    private static void EmitBand(Scratch s, double y0, double y1, List<int> active, FillRule rule, int depth, float deviceScale, Dictionary<float, List<float>>? extrema)
+    private static void EmitBand(Scratch s, double y0, double y1, List<int> active, FillRule rule, int depth, float deviceScale)
     {
         int k = active.Count;
         if (k == 0) return;
         double ymid = (y0 + y1) * 0.5;
 
-        var order = new int[k];
-        for (int i = 0; i < k; i++) order[i] = i;
-        var xmid = new double[k];
-        for (int i = 0; i < k; i++) xmid[i] = s.Edges[active[i]].XAt(ymid);
-        Array.Sort(order, (a, b) => xmid[a].CompareTo(xmid[b]));
+        // The midpoint order, in the shared scratch: a split recurses only AFTER its last read of `order`, and an
+        // emission (no split) never recurses, so one buffer serves every depth.
+        int[] order = Room(ref s.BandOrder, k);
+        double[] xmid = Room(ref s.BandKeys, k);
+        for (int i = 0; i < k; i++) { order[i] = i; xmid[i] = s.Edges[active[i]].XAt(ymid); }
+        xmid.AsSpan(0, k).Sort(order.AsSpan(0, k));   // primitive keys: the intrinsic sort, no comparer, no allocation
 
         if (depth < MaxBandSplitDepth)
         {
@@ -345,8 +378,8 @@ public static class PathSweep
             }
             if (!double.IsNaN(bestCross) && bestCross > y0 + 1e-12 && bestCross < y1 - 1e-12)
             {
-                EmitBand(s, y0, bestCross, active, rule, depth + 1, deviceScale, extrema);
-                EmitBand(s, bestCross, y1, active, rule, depth + 1, deviceScale, extrema);
+                EmitBand(s, y0, bestCross, active, rule, depth + 1, deviceScale);
+                EmitBand(s, bestCross, y1, active, rule, depth + 1, deviceScale);
                 return;
             }
         }
@@ -362,7 +395,7 @@ public static class PathSweep
             {
                 var eL = s.Edges[active[order[i]]];
                 var eR = s.Edges[active[order[i + 1]]];
-                EmitTrapezoid(s, eL, eR, y0, y1, deviceScale, extrema);
+                EmitTrapezoid(s, eL, eR, y0, y1, deviceScale);
             }
         }
     }
@@ -370,18 +403,21 @@ public static class PathSweep
     // Any registered extremum X strictly between lo and hi (exclusive, with a small margin) gets appended to `into`
     // — a rail that would otherwise pass straight through a point another contour's degenerate apex ALSO needs at
     // this exact Y must be split there instead, or the two meshes disagree at that shared boundary (a T-junction).
-    private static void AddInteriorSplits(Dictionary<float, List<float>>? extrema, float y, float lo, float hi, List<float> into)
+    private static void AddInteriorSplits(Scratch s, float y, float lo, float hi, List<float> into)
     {
-        if (extrema == null || !extrema.TryGetValue(y, out var xs)) return;
+        // Binary-search the first entry at y; that Y's run is contiguous and already left-to-right (sorted by (Y, X)).
+        float[] ys = s.ExtremaY, xs = s.ExtremaX;
+        int n = s.ExtremaCount, a = 0, b = n;
+        while (a < b) { int mid = (a + b) >> 1; if (ys[mid] < y) a = mid + 1; else b = mid; }
         const float eps = 1e-4f;
-        foreach (float x in xs)
+        for (int i = a; i < n && ys[i] == y; i++)
         {
+            float x = xs[i];
             if (x > lo + eps && x < hi - eps) into.Add(x);
         }
-        if (into.Count > 2) into.Sort();   // keep left-to-right order for the fan below (cheap insertion order is fine for 1-2 splits)
     }
 
-    private static void EmitTrapezoid(Scratch s, in Edge left, in Edge right, double y0, double y1, float deviceScale, Dictionary<float, List<float>>? extrema)
+    private static void EmitTrapezoid(Scratch s, in Edge left, in Edge right, double y0, double y1, float deviceScale)
     {
         double xl0 = left.XAt(y0), xl1 = left.XAt(y1);
         double xr0 = right.XAt(y0), xr1 = right.XAt(y1);
@@ -433,10 +469,10 @@ public static class PathSweep
         // rail that is already a single point (topIsPoint/botIsPoint) needs no split, it IS the shared point.
         var topXs = s.RailScratch1; topXs.Clear();
         topXs.Add(fxl0);
-        if (!topIsPoint) { AddInteriorSplits(extrema, fy0, fxl0, fxr0, topXs); topXs.Add(fxr0); }
+        if (!topIsPoint) { AddInteriorSplits(s, fy0, fxl0, fxr0, topXs); topXs.Add(fxr0); }
         var botXs = s.RailScratch2; botXs.Clear();
         botXs.Add(fxl1);
-        if (!botIsPoint) { AddInteriorSplits(extrema, fy1, fxl1, fxr1, botXs); botXs.Add(fxr1); }
+        if (!botIsPoint) { AddInteriorSplits(s, fy1, fxl1, fxr1, botXs); botXs.Add(fxr1); }
 
         // Fan-triangulate the polygon [top rail, left→right] + [bottom rail, right→left]. This is valid for a
         // convex (or edge-collinear, i.e. a straight rail with one or more extra mid-points) polygon, which every

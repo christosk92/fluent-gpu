@@ -807,6 +807,16 @@ public sealed record PathEl : Element
     /// <see cref="BoxEl"/> if you need an actual click handler.</para></summary>
     public bool HitTestGeometry { get; init; }
 
+    /// <summary>Morph the geometry instead of snapping it. When a re-render hands this path a <see cref="Geometry"/>
+    /// with the SAME verb stream as the one it shows (the same verbs, so the same point count), every point travels from
+    /// where it is on screen to its new place over this motion (eased or spring; the token's reduced-motion policy
+    /// snaps to the end). A change mid-flight restarts from the presented pose, so nothing jumps. A different verb
+    /// stream, or null (the default), snaps. Fill, stroke, dashes and trims all draw the posed geometry; hit-testing and
+    /// layout read the target. Each moving frame re-tessellates the path (allocation-free), so keep morphing paths to a
+    /// few hundred points. Build paths that should morph into each other with one verb layout, e.g. a polyline of N
+    /// points or an area of N columns.</summary>
+    public FluentGpu.Animation.MotionTokenDef? Morph { get; init; }
+
     /// <summary>Called once when this path is realized into the scene, with its node handle (mirrors
     /// <see cref="BoxEl.OnRealized"/>) — the ONLY way to obtain the <c>NodeHandle</c> a caller needs to drive this
     /// path's own <see cref="AnimChannel.StrokeTrimStart"/>/<see cref="AnimChannel.StrokeTrimEnd"/>/transform/opacity

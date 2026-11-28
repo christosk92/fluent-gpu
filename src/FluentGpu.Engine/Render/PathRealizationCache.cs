@@ -83,6 +83,9 @@ public sealed class PathRealizationCache
     private PathVertex[] _vtxSlab = new PathVertex[4096];
     private uint[] _idxSlab = new uint[8192];
     private int _vtxCursor, _idxCursor;
+    // Slab entries a refresh replaced (a running PathEl.Morph's previous poses): unreferenced by the map, reclaimed by the
+    // next compaction. While they are most of the used slab, BeginFrame compacts instead of letting the slab double.
+    private int _deadVtx, _deadIdx;
 
     private ulong _currentFrame;
     // The slab size the NEXT compaction waits for: twice what the last one kept (0 until the first). A span-copied or
@@ -110,14 +113,18 @@ public sealed class PathRealizationCache
     public ReadOnlySpan<PathVertex> Vertices => _vtxSlab.AsSpan(0, _vtxCursor);
     public ReadOnlySpan<uint> Indices => _idxSlab.AsSpan(0, _idxCursor);
 
-    /// <summary>Frame-boundary hook: advances the current frame index and, ONLY if the slab is currently over
-    /// <see cref="GpuProfile.PathSlabBudgetBytes"/> and over twice what the last compaction kept, compacts out every entry
-    /// outside the quarantine window (see type doc). Never runs mid-frame; the read path
+    /// <summary>Frame-boundary hook: advances the current frame index and compacts out every entry outside the quarantine
+    /// window (see type doc) when the slab is over <see cref="GpuProfile.PathSlabBudgetBytes"/> and over twice what the
+    /// last compaction kept, or when refresh-replaced poses are most of a slab past half full (a running morph). Never runs mid-frame; the read path
     /// (<see cref="TryRealizeFill"/>/<see cref="TryRealizeStroke"/>) never triggers it.</summary>
     public void BeginFrame(ulong frameIndex)
     {
         _currentFrame = frameIndex;
-        if (SlabBytes > Math.Max(GpuProfile.PathSlabBudgetBytes, _compactAtBytes)) CompactEvictingStale();
+        bool overBudget = SlabBytes > Math.Max(GpuProfile.PathSlabBudgetBytes, _compactAtBytes);
+        // A morph's replaced poses fill the slab's top half: compact them away before the next pose needs a bigger slab.
+        bool mostlyDead = _vtxCursor > _vtxSlab.Length / 2 && 2 * _deadVtx > _vtxCursor
+                       || _idxCursor > _idxSlab.Length / 2 && 2 * _deadIdx > _idxCursor;
+        if (overBudget || mostlyDead) CompactEvictingStale();
     }
 
     /// <summary>The engine's record-turn hook: <see cref="BeginFrame"/> at the next frame index. The host calls it immediately
@@ -125,29 +132,33 @@ public sealed class PathRealizationCache
     /// A compaction therefore never lands between a record and the encode that copies its realizations out of the slab.</summary>
     public void NextFrame() => BeginFrame(_currentFrame + 1);
 
-    public bool TryRealizeFill(PathData path, FillRule rule, float deviceScale, out PathRef pathRef)
+    /// <summary><paramref name="refresh"/>: the caller rewrote <paramref name="path"/>'s points in place (a
+    /// <see cref="PathMorphState"/> scratch, the only mutable <see cref="PathData"/>): re-tessellate even on a hit and
+    /// replace the entry's triangles under the same key, so the map never grows during a morph and an old pose is never
+    /// replayed. The replaced triangles stay in the slab as dead bytes until the next compaction.</summary>
+    public bool TryRealizeFill(PathData path, FillRule rule, float deviceScale, out PathRef pathRef, bool refresh = false)
     {
         if (path is null || path.VerbCount == 0) { pathRef = default; return false; }
         var key = new PathRealizationKey(path.GeometryId, path.Epoch.Value,
             PathRealizationKey.QuantizeScale(deviceScale), 0, (byte)rule, 0, PathRealizationKey.KindFill);
-        return Realize(key, path, rule, default, deviceScale, PathTrimSpace.PerContour, isStroke: false, out pathRef);
+        return Realize(key, path, rule, default, deviceScale, PathTrimSpace.PerContour, isStroke: false, refresh, out pathRef);
     }
 
     public bool TryRealizeStroke(PathData path, in StrokeStyle style, float deviceScale, out PathRef pathRef,
-        PathTrimSpace trimSpace = PathTrimSpace.PerContour)
+        PathTrimSpace trimSpace = PathTrimSpace.PerContour, bool refresh = false)
     {
         if (path is null || path.VerbCount == 0 || style.IsNone) { pathRef = default; return false; }
         var key = new PathRealizationKey(path.GeometryId, path.Epoch.Value,
             PathRealizationKey.QuantizeScale(deviceScale), PathRealizationKey.QuantizeWidth(style.Width),
             (byte)path.Rule, PathRealizationKey.PackJoinCap(style.Join, style.Cap, style.MiterLimit), PathRealizationKey.KindStroke);
-        return Realize(key, path, path.Rule, style, deviceScale, trimSpace, isStroke: true, out pathRef);
+        return Realize(key, path, path.Rule, style, deviceScale, trimSpace, isStroke: true, refresh, out pathRef);
     }
 
     private bool Realize(in PathRealizationKey key, PathData path, FillRule rule, in StrokeStyle style,
-        float deviceScale, PathTrimSpace trimSpace, bool isStroke, out PathRef pathRef)
+        float deviceScale, PathTrimSpace trimSpace, bool isStroke, bool refresh, out PathRef pathRef)
     {
         int slot = Find(key);
-        if (slot >= 0)
+        if (slot >= 0 && !refresh)
         {
             _slots[slot].LastUsedFrame = _currentFrame;
             pathRef = _slots[slot].Value;
@@ -155,7 +166,7 @@ public sealed class PathRealizationCache
             return true;
         }
 
-        // Miss: tessellate into the tail of the current slab; grow (double) on an undersized attempt and retry.
+        // Miss (or refresh): tessellate into the tail of the current slab; grow (double) on an undersized attempt and retry.
         while (true)
         {
             var vtxDst = _vtxSlab.AsSpan(_vtxCursor);
@@ -172,7 +183,14 @@ public sealed class PathRealizationCache
                 var final = new PathRef(_vtxCursor, r.VtxCount, _idxCursor, r.IdxCount, r.Bounds, r.ArcLenPx);
                 _vtxCursor += r.VtxCount;
                 _idxCursor += r.IdxCount;
-                Insert(key, final);
+                if (slot >= 0)
+                {
+                    _deadVtx += _slots[slot].Value.VtxCount;
+                    _deadIdx += _slots[slot].Value.IdxCount;
+                    _slots[slot].Value = final;
+                    _slots[slot].LastUsedFrame = _currentFrame;
+                }
+                else Insert(key, final);
                 pathRef = final;
                 RealizationCount++;
                 return true;
@@ -236,11 +254,18 @@ public sealed class PathRealizationCache
             if (old[i].State == SlotState.Occupied) InsertRaw(old[i].Key, old[i].Value, old[i].LastUsedFrame);
     }
 
+    // Compaction scratch, retained so a compaction allocates nothing (a running PathEl.Morph re-tessellates every frame,
+    // so the slab reaches its budget and compacts while the frame loop is hot): the surviving slots and their sort keys.
+    private Slot[] _keepScratch = [];
+    private int[] _keepOrder = [];
+
     /// <summary>Drop every entry whose <c>LastUsedFrame</c> is older than <see cref="QuarantineFrames"/> frames ago,
-    /// then physically compact the vertex/index slabs so the reclaimed space is contiguous again (a v1 simplification:
+    /// then compact the vertex/index slabs IN PLACE so the reclaimed space is contiguous again (a v1 simplification:
     /// eviction is all-eligible-entries-or-nothing rather than a byte-precise "evict exactly enough" sizing — it never
-    /// evicts a quarantined entry, which is the one invariant that actually matters; see type doc). Only ever called
-    /// from <see cref="BeginFrame"/>.</summary>
+    /// evicts a quarantined entry, which is the one invariant that actually matters; see type doc). Survivors move in
+    /// ascending slab order, so each one only ever moves DOWN (memmove semantics; vertices and indices are bump-allocated
+    /// in the same order, so one order serves both slabs). Allocation-free once the scratch has grown to the map's size.
+    /// Only ever called from <see cref="BeginFrame"/>.</summary>
     private void CompactEvictingStale()
     {
         ulong protectFrom = _currentFrame > QuarantineFrames ? _currentFrame - QuarantineFrames : 0;
@@ -248,36 +273,37 @@ public sealed class PathRealizationCache
         int evicted = 0;
         for (int i = 0; i < _slots.Length; i++)
             if (_slots[i].State == SlotState.Occupied && _slots[i].LastUsedFrame < protectFrom) evicted++;
-        if (evicted == 0) return;   // over budget but all quarantined: a per-frame scan, never an allocation
+        if (evicted == 0 && _deadVtx == 0 && _deadIdx == 0) return;   // over budget but all quarantined: a per-frame scan, never an allocation
 
-        var keep = new List<(PathRealizationKey Key, PathRef Value, ulong LastUsed)>(_occupied - evicted);
+        if (_keepScratch.Length < _slots.Length) { _keepScratch = new Slot[_slots.Length]; _keepOrder = new int[_slots.Length]; }
+        int kept = 0;
         for (int i = 0; i < _slots.Length; i++)
             if (_slots[i].State == SlotState.Occupied && _slots[i].LastUsedFrame >= protectFrom)
-                keep.Add((_slots[i].Key, _slots[i].Value, _slots[i].LastUsedFrame));
+            {
+                _keepScratch[kept] = _slots[i];
+                _keepOrder[kept] = _slots[i].Value.VtxStart;
+                kept++;
+            }
+        // Ascending slab order (primitive keys: the intrinsic sort, no comparer, no allocation).
+        _keepOrder.AsSpan(0, kept).Sort(_keepScratch.AsSpan(0, kept));
 
-        // Preserve relative slab order (stable sort by old VtxStart) so a re-realized neighbor set stays contiguous
-        // rather than shuffled — purely cosmetic for correctness, but keeps the slab's locality sane.
-        keep.Sort((a, b) => a.Value.VtxStart.CompareTo(b.Value.VtxStart));
-
-        var newVtx = new PathVertex[_vtxSlab.Length];
-        var newIdx = new uint[_idxSlab.Length];
         int vc = 0, ic = 0;
-        var rebuilt = new (PathRealizationKey Key, PathRef Value, ulong LastUsed)[keep.Count];
-        for (int i = 0; i < keep.Count; i++)
+        for (int i = 0; i < kept; i++)
         {
-            var (k, v, last) = keep[i];
-            _vtxSlab.AsSpan(v.VtxStart, v.VtxCount).CopyTo(newVtx.AsSpan(vc));
-            _idxSlab.AsSpan(v.IdxStart, v.IdxCount).CopyTo(newIdx.AsSpan(ic));
-            rebuilt[i] = (k, new PathRef(vc, v.VtxCount, ic, v.IdxCount, v.Bounds, v.ArcLenPx), last);
+            ref Slot k = ref _keepScratch[i];
+            PathRef v = k.Value;
+            _vtxSlab.AsSpan(v.VtxStart, v.VtxCount).CopyTo(_vtxSlab.AsSpan(vc));
+            _idxSlab.AsSpan(v.IdxStart, v.IdxCount).CopyTo(_idxSlab.AsSpan(ic));
+            k.Value = new PathRef(vc, v.VtxCount, ic, v.IdxCount, v.Bounds, v.ArcLenPx);
             vc += v.VtxCount;
             ic += v.IdxCount;
         }
+        _vtxCursor = vc; _idxCursor = ic;
+        _deadVtx = 0; _deadIdx = 0;
 
-        _vtxSlab = newVtx; _idxSlab = newIdx; _vtxCursor = vc; _idxCursor = ic;
-
-        _slots = new Slot[_slots.Length];
+        Array.Clear(_slots);
         _occupied = 0; _tombstones = 0;
-        for (int i = 0; i < rebuilt.Length; i++) InsertRaw(rebuilt[i].Key, rebuilt[i].Value, rebuilt[i].LastUsed);
+        for (int i = 0; i < kept; i++) InsertRaw(_keepScratch[i].Key, _keepScratch[i].Value, _keepScratch[i].LastUsedFrame);
 
         EvictionCount += evicted;
         Generation++;

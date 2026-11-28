@@ -45,11 +45,15 @@ public readonly record struct PolylineStrokeSpec(
 /// node-local DIP. Non-zero makes the recorder bake a uniform-fit (min-axis) scale into the node's world transform at
 /// record time, so one authored path (e.g. a 24x24-unit icon) renders correctly at any box size — one authored
 /// geometry, many box sizes, without re-authoring points per size.</para>
+/// <para><see cref="Morph"/>/<see cref="MorphT"/>: an in-flight <c>PathEl.Morph</c>. <see cref="Geometry"/> is always the
+/// TARGET (hit-testing and layout read it); the recorder draws <see cref="Morph"/>'s pose at the presented progress
+/// <see cref="MorphT"/> (the <c>AnimChannel.PathMorph</c> side table) until it lands at exactly 1, which drops the state.</para>
 /// </summary>
 public readonly record struct PathSpec(
     PathData? Geometry, ColorF Fill, FillRule Rule, ColorF StrokeColor, StrokeStyle Stroke,
     float TrimStart = 0f, float TrimEnd = 1f, byte TrimMode = 0,
-    float ViewBoxW = 0f, float ViewBoxH = 0f, bool HitTestGeometry = false)
+    float ViewBoxW = 0f, float ViewBoxH = 0f, bool HitTestGeometry = false,
+    PathMorphState? Morph = null, float MorphT = 1f)
 {
     public bool IsNone
     {

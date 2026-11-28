@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace FluentGpu.Foundation;
@@ -180,4 +181,91 @@ public sealed class PathData
     /// changing the fill rule changes what gets tessellated and hit-tested, so it demands a new cache key exactly like
     /// a geometry edit does. The result starts un-interned (<see cref="GeometryId"/> 0).</summary>
     public PathData WithRule(PathContentEpoch epoch, FillRule rule) => new(epoch, _verbs, _points, rule, ControlBounds);
+
+    /// <summary>True when <paramref name="other"/> has this path's exact verb stream (so the same point count): the one
+    /// condition under which a <c>PathEl.Morph</c> interpolates point by point instead of snapping.</summary>
+    public bool SameVerbs(PathData other)
+        => MemoryMarshal.AsBytes(Verbs).SequenceEqual(MemoryMarshal.AsBytes(other.Verbs));
+
+    /// <summary>True when <paramref name="other"/> has this path's exact verbs AND points (bitwise).</summary>
+    public bool SameContent(PathData other)
+        => SameVerbs(other) && MemoryMarshal.AsBytes(Points).SequenceEqual(MemoryMarshal.AsBytes(other.Points));
+
+    /// <summary>The morph scratch (<see cref="PathMorphState"/>): <paramref name="shape"/>'s verbs and rule over a private
+    /// point buffer the recorder rewrites in place on every morph frame, under ONE epoch minted here. The single licensed
+    /// exception to this type's immutability: it never leaves the engine, only the recorder writes it, and every rewrite
+    /// re-tessellates through <c>PathRealizationCache</c>'s refresh path (the key stays, its triangles are replaced), so no
+    /// stale realization is ever replayed. <paramref name="hull"/> bounds every pose the morph can take.</summary>
+    internal PathData(PathData shape, in RectF hull)
+    {
+        Epoch = PathContentEpoch.Mint();
+        Rule = shape.Rule;
+        _verbs = shape._verbs;          // immutable and shared: never written
+        _points = shape._points.Length == 0 ? s_emptyPoints : new Point2[shape._points.Length];
+        ControlBounds = hull;
+    }
+
+    /// <summary>The morph scratch's writable points (see the internal constructor).</summary>
+    internal Span<Point2> ScratchPoints => _points;
+}
+
+/// <summary>
+/// One in-flight <c>PathEl.Morph</c>: the points that were on screen when the morph (re)started (<see cref="From"/>,
+/// immutable once built) and a scratch <see cref="PathData"/> with the target's verbs that the recorder poses each frame:
+/// point i = lerp(From[i], target[i], t), t being the presented <c>AnimChannel.PathMorph</c> progress. Built by the
+/// reconciler on the edge where a geometry changes (all allocation happens there); the recorder only writes the scratch.
+/// A retarget builds a NEW state from the presented pose, so a state is never shared by two morphs.
+/// </summary>
+public sealed class PathMorphState
+{
+    private readonly Point2[] _from;
+    private readonly PathData _scratch;
+    private float _posedT = float.NaN;
+    private ushort _posedScaleQ;
+
+    /// <summary>A morph from <paramref name="from"/> (the presented points, <paramref name="target"/>'s point count) to
+    /// <paramref name="target"/>.</summary>
+    internal PathMorphState(Point2[] from, PathData target)
+    {
+        _from = from;
+        RectF t = target.ControlBounds;
+        float l = t.X, tp = t.Y, r = t.Right, b = t.Bottom;
+        for (int i = 0; i < from.Length; i++)
+        {
+            Point2 p = from[i];
+            if (p.X < l) l = p.X; if (p.X > r) r = p.X;
+            if (p.Y < tp) tp = p.Y; if (p.Y > b) b = p.Y;
+        }
+        _scratch = new PathData(target, RectF.FromLTRB(l, tp, r, b));
+    }
+
+    /// <summary>The points this morph started from.</summary>
+    internal ReadOnlySpan<Point2> From => _from;
+
+    /// <summary>Write the pose at progress <paramref name="t"/> toward <paramref name="target"/> into
+    /// <paramref name="dst"/> (target's point count). <paramref name="state"/> null = no morph: the target itself.</summary>
+    internal static void Pose(PathMorphState? state, PathData target, float t, Span<Point2> dst)
+    {
+        ReadOnlySpan<Point2> to = target.Points;
+        if (state is null || state._from.Length != to.Length) { to.CopyTo(dst); return; }
+        ReadOnlySpan<Point2> from = state._from;
+        for (int i = 0; i < to.Length; i++)
+            dst[i] = new Point2(from[i].X + (to[i].X - from[i].X) * t, from[i].Y + (to[i].Y - from[i].Y) * t);
+    }
+
+    /// <summary>Recorder side: the geometry to draw at progress <paramref name="t"/>. <paramref name="refresh"/> is true when
+    /// the scratch was re-posed (a new t) or is drawn at another scale than last time, so the caller must re-tessellate
+    /// rather than hit the scratch's previous realization. Zero allocation.</summary>
+    internal PathData Present(PathData target, float t, ushort scaleQ, out bool refresh)
+    {
+        refresh = false;
+        if (t != _posedT)
+        {
+            Pose(this, target, t, _scratch.ScratchPoints);
+            _posedT = t;
+            refresh = true;
+        }
+        if (scaleQ != _posedScaleQ) { _posedScaleQ = scaleQ; refresh = true; }
+        return _scratch;
+    }
 }

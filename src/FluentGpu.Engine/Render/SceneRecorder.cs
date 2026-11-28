@@ -3080,8 +3080,13 @@ internal sealed partial class SceneRecordingContext
                 // own coordinate space, times the frame's device-pixel scale — the same world.M11 convention the
                 // tier-2 rounded-clip radius above uses, so a sub-quantum DPI/zoom wobble still hits the cache.
                 float scaleQ = MathF.Abs(pathWorld.M11 != 0f ? pathWorld.M11 : 1f) * (scene.DeviceScale > 0f ? scene.DeviceScale : 1f);
+                // PathEl.Morph in flight: draw the scratch posed at the presented progress; a new pose (or another scale)
+                // re-tessellates under the scratch's one key instead of replaying its previous triangles.
+                bool morphRefresh = false;
+                if (ps.Morph is { } morph && ps.MorphT != 1f)
+                    geometry = morph.Present(geometry, ps.MorphT, PathRealizationKey.QuantizeScale(scaleQ), out morphRefresh);
 
-                if (ps.Fill.A > 0f && PathRealizationCache.Shared.TryRealizeFill(geometry, ps.Rule, scaleQ, out var fr))
+                if (ps.Fill.A > 0f && PathRealizationCache.Shared.TryRealizeFill(geometry, ps.Rule, scaleQ, out var fr, morphRefresh))
                 {
                     // The command's Rect is the realization's own bounds (path space — the space pathWorld maps, a viewbox
                     // fit included) inflated by the ½-device-px AA fringe: the painted extent every cull, slice bound and
@@ -3104,7 +3109,7 @@ internal sealed partial class SceneRecordingContext
                     float t1 = float.IsNaN(p.StrokeTrimEnd) ? ps.TrimEnd : p.StrokeTrimEnd;
                     t0 = Math.Clamp(t0, 0f, 1f);
                     t1 = Math.Clamp(t1, 0f, 1f);
-                    if (t1 > t0 && PathRealizationCache.Shared.TryRealizeStroke(geometry, ps.Stroke, scaleQ, out var sr))
+                    if (t1 > t0 && PathRealizationCache.Shared.TryRealizeStroke(geometry, ps.Stroke, scaleQ, out var sr, refresh: morphRefresh))
                     {
                         // Rect = the stroke realization's bounds (its width included) + the AA fringe, as for the fill.
                         float strokeFringe = 0.5f / scaleQ;

@@ -450,6 +450,20 @@ static class Program
                 if (args[i] == "--w" && int.TryParse(args[i + 1], out int w)) sw = w;
                 if (args[i] == "--h" && int.TryParse(args[i + 1], out int h)) sh = h;
             }
+            // --offscreen: WARP, no window, the fixed frame clock; --at / --beat pick capture and state-step frames (OffscreenShot).
+            if (Array.IndexOf(args, "--offscreen") >= 0)
+            {
+                string? atList = null, beatList = null;
+                for (int i = 0; i < args.Length - 1; i++)
+                {
+                    if (args[i] == "--at") atList = args[i + 1];
+                    if (args[i] == "--beat") beatList = args[i + 1];
+                }
+                Environment.Exit(OffscreenShot.Run(shot, screenshot, sw, sh, frames,
+                    OffscreenShot.ParseFrames(atList), OffscreenShot.ParseFrames(beatList), lightShot,
+                    Array.IndexOf(args, "--reduced-motion") >= 0));
+                return;
+            }
             if (lightShot) Theme.Dark = false;   // the gallery renders dark by default; --light flips the token table before mount
             FluentAppHarness.Run(() => new ShotScene(shot),
                 new AppOptions { Title = "FluentGpu — Shot", Width = sw, Height = sh, Mica = micaShot },

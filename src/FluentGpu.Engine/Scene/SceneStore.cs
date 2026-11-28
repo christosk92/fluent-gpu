@@ -2326,6 +2326,17 @@ public sealed partial class SceneStore : ISceneBackend
         MarkRecordDirty(idx);
     }
     public bool TryGetPath(NodeHandle h, out PathSpec ps) => _paths.TryGet((int)h.Raw.Index, out ps);
+    /// <summary>The <c>AnimChannel.PathMorph</c> side table: move a running <c>PathEl.Morph</c> to progress
+    /// <paramref name="t"/>. Exactly 1 lands it (the state is dropped; the recorder draws the target's cached realization
+    /// again). A node with no morph has nothing to move.</summary>
+    public void SetPathMorphT(NodeHandle h, float t)
+    {
+        int idx = (int)h.Raw.Index;
+        if (!_paths.TryGet(idx, out var ps) || ps.Morph is null || ps.MorphT == t) return;
+        _paths.GetOrAdd(idx) = t == 1f ? ps with { Morph = null, MorphT = 1f } : ps with { MorphT = t };
+        _flags[idx] |= NodeFlags.PaintDirty;
+        MarkRecordDirty(idx);
+    }
     public void ClearPath(NodeHandle h) { int idx = (int)h.Raw.Index; if (!_paths.Contains(idx)) return; _paths.Remove(idx); MarkRecordDirty(idx); }
 
     public void SetSeries(NodeHandle h, in SeriesSpec spec)
