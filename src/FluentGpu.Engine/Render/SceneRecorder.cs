@@ -3085,6 +3085,17 @@ internal sealed partial class SceneRecordingContext
                 bool morphRefresh = false;
                 if (ps.Morph is { } morph && ps.MorphT != 1f)
                     geometry = morph.Present(geometry, ps.MorphT, PathRealizationKey.QuantizeScale(scaleQ), out morphRefresh);
+                // PathEl.Space: the (posed) geometry projected through the presented space, in the same geometry space, so
+                // pathWorld, the view-box fit and the command bounds apply unchanged. An identity space never gets here.
+                if (ps.Projector is { } projector)
+                {
+                    Space3D space = ps.PresentedSpace;
+                    if (!space.IsIdentity)
+                    {
+                        geometry = projector.Present(geometry, in space, PathRealizationKey.QuantizeScale(scaleQ), morphRefresh, out bool projected);
+                        morphRefresh |= projected;
+                    }
+                }
 
                 if (ps.Fill.A > 0f && PathRealizationCache.Shared.TryRealizeFill(geometry, ps.Rule, scaleQ, out var fr, morphRefresh))
                 {

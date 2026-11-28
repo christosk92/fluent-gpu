@@ -18,8 +18,9 @@ namespace FluentGpu.Animation;
 /// node (DIP) — a side-table row read by AnimEngine.PropagateFlowReveals, never composed into NodePaint directly.
 /// RevealBand0..3 = the presented height of virtual reveal band slot 0..3 on a viewport node — side-table rows written
 /// into ScrollState.Bands. PathMorph is a PathEl.Morph's 0..1 progress (a side-table row on PathSpec.MorphT, UI-owned:
-/// never handed to the render compositor, because the recorder re-poses and re-tessellates from it).</summary>
-public enum AnimChannel : byte { TranslateX, TranslateY, ScaleX, ScaleY, Rotation, Opacity, SizeW, SizeH, StrokeTrimStart, StrokeTrimEnd, ClipL, ClipT, ClipR, ClipB, LayoutW, LayoutH, BlurSigma, BrushFade, HoverFade, PressFade, GlyphWipeSplit, RevealExtent, RevealBand0, RevealBand1, RevealBand2, RevealBand3, PathMorph }
+/// never handed to the render compositor, because the recorder re-poses and re-tessellates from it). PathSpace is a
+/// PathEl.Space transition's 0..1 progress (PathSpec.SpaceT, the same UI-owned side-table shape).</summary>
+public enum AnimChannel : byte { TranslateX, TranslateY, ScaleX, ScaleY, Rotation, Opacity, SizeW, SizeH, StrokeTrimStart, StrokeTrimEnd, ClipL, ClipT, ClipR, ClipB, LayoutW, LayoutH, BlurSigma, BrushFade, HoverFade, PressFade, GlyphWipeSplit, RevealExtent, RevealBand0, RevealBand1, RevealBand2, RevealBand3, PathMorph, PathSpace }
 
 public enum IntegrationMode : byte { Eased, Spring }
 

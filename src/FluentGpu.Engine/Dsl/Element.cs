@@ -817,6 +817,22 @@ public sealed record PathEl : Element
     /// points or an area of N columns.</summary>
     public FluentGpu.Animation.MotionTokenDef? Morph { get; init; }
 
+    /// <summary>Draw this path in a 3D scene through a perspective camera (<see cref="Space3D"/>: CSS
+    /// <c>perspective</c> + <c>rotateX rotateY scale</c> on the scene + <c>translateZ</c> on the plane). Null, or an
+    /// identity space, draws exactly as without one. Fill, stroke and dashes draw the projected geometry (a stroke keeps
+    /// its screen width: it is not foreshortened); a projected path takes no input. Several paths that share one
+    /// camera (the same <see cref="Space3D.Perspective"/> and origin) form one scene: give each plane its own
+    /// <see cref="Space3D.TranslateZ"/> and order the siblings back to front (<see cref="Space3D.ToScene"/>'s Z).
+    /// The path's box must cover what it projects to, or a cull can drop it.</summary>
+    public Space3D? Space { get; init; }
+
+    /// <summary>Animate a change of <see cref="Space"/> (every field interpolates on this motion, from the presented
+    /// space); null snaps. The token's reduced-motion policy snaps to the end.</summary>
+    public FluentGpu.Animation.MotionTokenDef? SpaceMotion { get; init; }
+
+    /// <summary>Delay before a <see cref="SpaceMotion"/> transition starts (a stagger across planes), in ms.</summary>
+    public float SpaceDelayMs { get; init; }
+
     /// <summary>Called once when this path is realized into the scene, with its node handle (mirrors
     /// <see cref="BoxEl.OnRealized"/>) — the ONLY way to obtain the <c>NodeHandle</c> a caller needs to drive this
     /// path's own <see cref="AnimChannel.StrokeTrimStart"/>/<see cref="AnimChannel.StrokeTrimEnd"/>/transform/opacity

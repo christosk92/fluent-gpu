@@ -4706,7 +4706,9 @@ public sealed partial class InputDispatcher
     private bool PathGeometryAdmits(NodeHandle node, in NodePaint np, Point2 local, float hitW, float hitH)
     {
         if (np.VisualKind != VisualKind.Path) return true;
-        if (!_scene.TryGetPath(node, out var ps) || !ps.HitTestGeometry) return true;
+        if (!_scene.TryGetPath(node, out var ps)) return true;
+        if (!ps.PresentedSpace.IsIdentity) return false;   // a projected path (PathEl.Space) is drawn elsewhere than its box: no input
+        if (!ps.HitTestGeometry) return true;
         var geometry = ps.Geometry;
         if (geometry is null || geometry.VerbCount == 0) return false;   // opted in, but nothing authored to contain the point
 

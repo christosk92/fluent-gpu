@@ -2326,6 +2326,19 @@ public sealed partial class SceneStore : ISceneBackend
         MarkRecordDirty(idx);
     }
     public bool TryGetPath(NodeHandle h, out PathSpec ps) => _paths.TryGet((int)h.Raw.Index, out ps);
+
+    /// <summary>The <c>AnimChannel.PathSpace</c> side table: move a running <c>PathEl.Space</c> transition to progress
+    /// <paramref name="t"/>. Exactly 1 lands it (the start is dropped; a landed identity space drops the projection
+    /// scratch too).</summary>
+    public void SetPathSpaceT(NodeHandle h, float t)
+    {
+        int idx = (int)h.Raw.Index;
+        if (!_paths.TryGet(idx, out var ps) || ps.SpaceFrom is null || ps.SpaceT == t) return;
+        _paths.GetOrAdd(idx) = t != 1f ? ps with { SpaceT = t }
+            : ps with { SpaceFrom = null, SpaceT = 1f, Projector = ps.Space is { IsIdentity: false } ? ps.Projector : null };
+        _flags[idx] |= NodeFlags.PaintDirty;
+        MarkRecordDirty(idx);
+    }
     /// <summary>The <c>AnimChannel.PathMorph</c> side table: move a running <c>PathEl.Morph</c> to progress
     /// <paramref name="t"/>. Exactly 1 lands it (the state is dropped; the recorder draws the target's cached realization
     /// again). A node with no morph has nothing to move.</summary>

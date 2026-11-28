@@ -432,7 +432,8 @@ public sealed partial class AnimEngine
     /// seam for the deleted AdvanceBrushAnims + InteractionAnimator tickers.</summary>
     private static bool IsSideTableChannel(AnimChannel ch)
         => ch == AnimChannel.BrushFade || ch == AnimChannel.HoverFade || ch == AnimChannel.PressFade
-           || IsRevealBand(ch) || ch == AnimChannel.GlyphWipeSplit || ch == AnimChannel.RevealExtent || ch == AnimChannel.PathMorph;
+           || IsRevealBand(ch) || ch == AnimChannel.GlyphWipeSplit || ch == AnimChannel.RevealExtent || ch == AnimChannel.PathMorph
+           || ch == AnimChannel.PathSpace;
 
     private void WriteSideTable(AnimChannel ch, NodeHandle node, float v)
     {
@@ -445,6 +446,7 @@ public sealed partial class AnimEngine
             case AnimChannel.GlyphWipeSplit: _scene.SetGlyphWipeSplit(node, v); break;
             case AnimChannel.RevealExtent: break;   // read straight off the row by PropagateFlowReveals
             case AnimChannel.PathMorph: _scene.SetPathMorphT(node, v); break;
+            case AnimChannel.PathSpace: _scene.SetPathSpaceT(node, v); break;
         }
     }
 
@@ -815,6 +817,7 @@ public sealed partial class AnimEngine
             AnimChannel.StrokeTrimStart => !float.IsNaN(p.StrokeTrimStart) ? p.StrokeTrimStart : 0f,
             AnimChannel.StrokeTrimEnd => !float.IsNaN(p.StrokeTrimEnd) ? p.StrokeTrimEnd : 1f,
             AnimChannel.PathMorph => _scene.TryGetPath(node, out var morphing) ? morphing.MorphT : 1f,
+            AnimChannel.PathSpace => _scene.TryGetPath(node, out var spaced) ? spaced.SpaceT : 1f,
             >= AnimChannel.RevealBand0 and <= AnimChannel.RevealBand3 => _scene.TryGetRevealBand(node, (int)ch - (int)AnimChannel.RevealBand0, out var band) && float.IsFinite(band.Presented) ? band.Presented : 0f,
             // Rotation IS recoverable — Accum.Decompose is exact for a T·R·S transform (rotation composed BEFORE scale
             // in Compose: tf = Translation * Rotation * Scale; a mirror keeps its sign on a scale axis). Matches

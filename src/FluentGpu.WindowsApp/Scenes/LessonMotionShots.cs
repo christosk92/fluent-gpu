@@ -88,3 +88,95 @@ sealed class PathMorphShot : Component
         return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
     }
 }
+
+/// <summary>
+/// <c>--shot take-apart</c>: <see cref="PathEl.Space"/> as the Mix lesson's "take it apart" moment. Six planes (a plate and
+/// a waveform each: the mix in front, five components behind it) share one camera; the first <see cref="OffscreenShot.Beat"/>
+/// rotates the scene (rotateX 10, rotateY -56, scale 0.84, perspective 1700) and separates the planes along Z (mix 230,
+/// components 140 / 58 / -24 / -106 / -188), staggered 130 ms; the second folds them back flat. Siblings are ordered back
+/// to front (ascending Z), which holds in both poses.
+/// <code>FluentGpu.WindowsApp.exe --screenshot C:/x/apart.png --shot take-apart --offscreen --w 900 --h 600
+///   --frames 230 --beat 10,130 --at 9,30,50,70,90,129,150,170,230</code>
+/// </summary>
+sealed class TakeApartShot : Component
+{
+    const int Columns = 120;
+    const float W = 720f, H = 260f;
+    static readonly float[] Depth = [-188f, -106f, -24f, 58f, 140f, 230f];   // back to front; the last is the mix
+
+    public override Element Render()
+    {
+        bool apart = OffscreenShot.Beat.Value % 2 == 1;
+        var motion = MotionTokenDef.Eased(1150f, Easing.FluentDecelerate);
+        var planes = new Element[Depth.Length * 2];
+        for (int i = 0; i < Depth.Length; i++)
+        {
+            bool mix = i == Depth.Length - 1;
+            Space3D space = apart
+                ? new Space3D { RotateX = 10f, RotateY = -56f, Scale = 0.84f, TranslateZ = Depth[i], Perspective = 1700f, OriginX = W / 2, OriginY = H / 2 }
+                : new Space3D { Perspective = 1700f, OriginX = W / 2, OriginY = H / 2 };
+            // the front plane leaves first, as in the concept; each one 130 ms after the one before
+            float delay = (Depth.Length - 1 - i) * 130f;
+            ColorF ink = mix ? ColorF.FromRgba(0x2f, 0xc6, 0xdd) : Hue(i);
+            planes[2 * i] = new PathEl
+            {
+                Width = W, Height = H, Geometry = Plate(), Space = space, SpaceMotion = motion, SpaceDelayMs = delay,
+                Fill = ColorF.FromRgba(0x26, 0x24, 0x28, (byte)(mix ? 0xf0 : 0xb0)), StrokeColor = ColorF.FromRgba(255, 255, 255, 0x30),
+                Stroke = new StrokeStyle(1f),
+            };
+            planes[2 * i + 1] = new PathEl
+            {
+                Width = W, Height = H, Geometry = Wave(mix ? -1 : i), Space = space, SpaceMotion = motion, SpaceDelayMs = delay,
+                Fill = ink with { A = mix ? 0.95f : 0.85f },
+            };
+        }
+        return new BoxEl { Width = W, Height = H, ZStack = true, Children = planes };
+    }
+
+    static ColorF Hue(int i) => i switch
+    {
+        0 => ColorF.FromRgba(0xf0, 0xa9, 0x3b), 1 => ColorF.FromRgba(0xe4, 0x5b, 0x7a), 2 => ColorF.FromRgba(0x8e, 0x7c, 0xf0),
+        3 => ColorF.FromRgba(0x4c, 0xc2, 0x7e), _ => ColorF.FromRgba(0x5a, 0x9b, 0xf0),
+    };
+
+    // Component k's amplitude at x (0..1); the mix (k = -1) is their (scaled) sum.
+    static float Amp(int k, float x)
+    {
+        if (k < 0) { float s = 0f; for (int j = 0; j < 5; j++) s += Amp(j, x); return MathF.Min(1f, s * 0.42f); }
+        float centre = 0.12f + 0.19f * k;
+        float bump = MathF.Exp(-MathF.Pow((x - centre) / 0.16f, 2f));
+        return MathF.Max(0.04f, bump * (0.6f + 0.35f * MathF.Sin(x * (21f + 4f * k))));
+    }
+
+    static PathData Wave(int k)
+    {
+        var b = new PathBuilder();
+        float mid = H * 0.5f, x0 = 28f, span = W - 56f, amp = H * 0.36f;
+        for (int i = 0; i < Columns; i++)
+        {
+            float u = i / (float)(Columns - 1);
+            float y = mid - Amp(k, u) * amp;
+            if (i == 0) b.MoveTo(x0 + u * span, y); else b.LineTo(x0 + u * span, y);
+        }
+        for (int i = Columns - 1; i >= 0; i--)
+        {
+            float u = i / (float)(Columns - 1);
+            b.LineTo(x0 + u * span, mid + Amp(k, u) * amp);
+        }
+        b.Close();
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+
+    static PathData Plate()
+    {
+        const float r = 14f, k = 0.5523f * r;
+        var b = new PathBuilder();
+        b.MoveTo(r, 0f);
+        b.LineTo(W - r, 0f); b.CubicTo(W - r + k, 0f, W, r - k, W, r);
+        b.LineTo(W, H - r); b.CubicTo(W, H - r + k, W - r + k, H, W - r, H);
+        b.LineTo(r, H); b.CubicTo(r - k, H, 0f, H - r + k, 0f, H - r);
+        b.LineTo(0f, r); b.CubicTo(0f, r - k, r - k, 0f, r, 0f);
+        b.Close();
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+}

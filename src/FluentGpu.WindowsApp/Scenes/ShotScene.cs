@@ -71,6 +71,8 @@ sealed class ShotScene : Component
         "series" => CenterShot(SeriesShot()),
         // PathEl.Morph (LessonMotionShots.cs): run with --offscreen --beat 10,30 --at ... to capture the glide mid-flight.
         "path-morph" => CenterShot(Embed.Comp(() => new PathMorphShot())),
+        // PathEl.Space (LessonMotionShots.cs): the Mix lesson's take-apart; --offscreen --beat 10,130 --at ... mid-flight.
+        "take-apart" => CenterShot(Embed.Comp(() => new TakeApartShot())),
         // Edge-fade subsystem: alpha feather (+ optional blur) following the rounded corners (the curve).
         "edgefade" => new BoxEl
         {
