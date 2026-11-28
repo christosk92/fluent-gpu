@@ -838,6 +838,11 @@ public sealed record PathEl : Element
     /// <summary>Delay before a <see cref="SpaceMotion"/> transition starts (a stagger across planes), in ms.</summary>
     public float SpaceDelayMs { get; init; }
 
+    /// <summary>Cross-fade a changed <see cref="Fill"/> or <see cref="StrokeColor"/> over this many ms (linear, from the
+    /// presented colour, as <see cref="BoxEl.BrushTransitionMs"/> does for a box) instead of snapping; NaN (the default)
+    /// snaps. A geometry change on the same re-render morphs on its own clock (<see cref="Morph"/>).</summary>
+    public float BrushTransitionMs { get; init; } = float.NaN;
+
     /// <summary>Called once when this path is realized into the scene, with its node handle (mirrors
     /// <see cref="BoxEl.OnRealized"/>) — the ONLY way to obtain the <c>NodeHandle</c> a caller needs to drive this
     /// path's own <see cref="AnimChannel.StrokeTrimStart"/>/<see cref="AnimChannel.StrokeTrimEnd"/>/transform/opacity

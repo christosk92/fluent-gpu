@@ -6675,6 +6675,9 @@ public sealed partial class TreeReconciler
                 bool hasShown = !isMount && _scene.TryGetPath(node, out shown);
                 if (hasShown) seedMorph = PlanPathMorph(node, pe, in shown, out morph, out morphT);
                 bool seedSpace = PlanPathSpace(pe, !hasShown, in shown, out Space3D? spaceFrom, out float spaceT, out PathProjectState? projector);
+                if (hasShown && !float.IsNaN(pe.BrushTransitionMs) && pe.BrushTransitionMs > 0f
+                    && (shown.Fill != pe.Fill || shown.StrokeColor != pe.StrokeColor))
+                    SeedPathColorFade(node, in shown, pe.Fill, pe.StrokeColor, pe.BrushTransitionMs);
                 _scene.SetPath(node, new PathSpec(pe.Geometry, pe.Fill, pe.Rule, pe.StrokeColor, pe.Stroke,
                     pe.TrimStart, pe.TrimEnd, pe.TrimMode, pe.ViewBoxW, pe.ViewBoxH, pe.HitTestGeometry, morph, morphT,
                     pe.Space, spaceFrom, spaceT, projector));
