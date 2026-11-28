@@ -69,8 +69,9 @@ internal sealed unsafe class PathPipeline : IDisposable
     // indices per 240-point area with its AA fringe); the former 16k/32k cap dropped the last plane of six every frame.
     private const int MaxVertices = 65536;
     private const int MaxIndices = 196608; // 4 B/idx ⇒ 768 KiB/frame worst case — likewise the growth cap
-    private const int MaxDraws = 512;      // instance records per frame (~40 draws/dialog per the design brief × headroom)
-    private const int MapCapacity = 1024;  // power-of-two > MaxDraws so the fixed open-addressed dedupe map never fills at max distinct draws
+    // The per-block dedupe map (open-addressed, power of two): at its 75 % load the frame opens its next block, which starts a
+    // fresh map, so it never fills. Instance records come from the arena, so draws per frame have no cap of their own.
+    private const int MapCapacity = 1024;
 
     private SdfSharedResources _shared = null!;
     private ID3D12PipelineState* _pso;
@@ -103,9 +104,9 @@ internal sealed unsafe class PathPipeline : IDisposable
     // The largest blocks the arena last granted: a grown block it refuses (its banks grow at the next frame) falls back to
     // these, so that frame still draws what fit before instead of no path at all.
     private int _grantedVerts = InitialVertices, _grantedIdx = InitialIndices;
-    // The previous frame's uploads (and what it had to drop): an animated scene's next frame wants about as much, and a
-    // record that copied spans (a plane holding still in its stagger delay) under-reports it.
-    private int _lastVerts, _lastIdx, _overflowVerts, _overflowIdx;
+    // The previous frame's uploads (every block's): an animated scene's next frame wants about as much, and a record that
+    // copied spans (a plane holding still in its stagger delay) under-reports it. _spent* = this frame's earlier blocks.
+    private int _lastVerts, _lastIdx, _spentVerts, _spentIdx;
     private PathVertex* _vtxBase;
     private uint* _idxBase;
     private D3D12_VERTEX_BUFFER_VIEW _vbView;
@@ -375,10 +376,9 @@ float4 PSStencilMask(VSOut i) : SV_Target
     {
         if (item.VtxCount <= 0 || item.IdxCount <= 0) return false;
         if (!EnsureStencilReady()) return false;
-        if (_drawCursor >= MaxDraws) { _dropped++; return false; }
         EnsureGeometry();                                    // this frame's VB/IB blocks (idempotent per frame)
         if (!_geomReady) { _dropped++; return false; }
-        if (!TryResolveOrUpload(item.VtxStart, item.VtxCount, item.IdxStart, item.IdxCount, out int vtxBase, out int idxBase))
+        if (!TryResolveOrUpload(item.VtxStart, item.VtxCount, item.IdxStart, item.IdxCount, out int vtxBase, out int idxBase, out _))
         {
             _dropped++;
             return false;
@@ -411,8 +411,8 @@ float4 PSStencilMask(VSOut i) : SV_Target
         _geomVerts = _wantVerts; _geomIdx = _wantIdx;   // growth lands between frames, never mid-frame
         _geomReady = false; _geomTried = false;
         _vtxBase = null; _idxBase = null;
-        _lastVerts = _vtxCursor + _overflowVerts; _lastIdx = _idxCursor + _overflowIdx;   // what the previous frame wanted
-        _overflowVerts = 0; _overflowIdx = 0;
+        _lastVerts = _spentVerts + _vtxCursor; _lastIdx = _spentIdx + _idxCursor;   // what the previous frame uploaded
+        _spentVerts = 0; _spentIdx = 0;
         _vtxCursor = 0; _idxCursor = 0; _drawCursor = 0; _dropped = 0; _uploadBytes = 0;
         Array.Clear(_map, 0, MapCapacity);
         _mapCount = 0;
@@ -481,6 +481,31 @@ float4 PSStencilMask(VSOut i) : SV_Target
         if (i > _geomIdx) { _geomIdx = i; if (i > _wantIdx) _wantIdx = i; }
     }
 
+    // Open the frame's next vertex/index block: at least this block's size and big enough for the upload that did not fit.
+    // The dedupe map indexes a block's own bases, so it starts over. The previous block stays bound for the draws already
+    // recorded against it (the arena keeps every reservation alive until the frame retires).
+    private bool NextBlock(int vtxNeed, int idxNeed)
+    {
+        int verts = Math.Max(_geomVerts, vtxNeed), indices = Math.Max(_geomIdx, idxNeed);
+        if (!TryReserveGeometry(verts, indices, out byte* vtx, out ulong vtxGva, out byte* idx, out ulong idxGva)) return false;
+        _spentVerts += _vtxCursor; _spentIdx += _idxCursor;
+        _geomVerts = verts; _geomIdx = indices;
+        _vtxBase = (PathVertex*)vtx;
+        _idxBase = (uint*)idx;
+        _vbView = new D3D12_VERTEX_BUFFER_VIEW
+        {
+            BufferLocation = vtxGva, SizeInBytes = (uint)(verts * sizeof(PathVertex)), StrideInBytes = (uint)sizeof(PathVertex),
+        };
+        _ibView = new D3D12_INDEX_BUFFER_VIEW
+        {
+            BufferLocation = idxGva, SizeInBytes = (uint)(indices * sizeof(uint)), Format = DXGI_FORMAT.DXGI_FORMAT_R32_UINT,
+        };
+        _vtxCursor = 0; _idxCursor = 0;
+        Array.Clear(_map, 0, MapCapacity);
+        _mapCount = 0;
+        return true;
+    }
+
     /// <summary>This frame dropped a draw for want of vertex/index block room and a bigger block lands next frame: the
     /// device owes the host one more full frame (a drop at the static cap is not growth and owes nothing).</summary>
     public bool GrowthPending => _dropped > 0 && (_wantVerts > _geomVerts || _wantIdx > _geomIdx);
@@ -530,11 +555,19 @@ float4 PSStencilMask(VSOut i) : SV_Target
     {
         if (item.VtxCount <= 0 || item.IdxCount <= 0) return true;
 
-        if (_drawCursor >= MaxDraws || !_geomReady) { _dropped++; return false; }
-        if (!TryResolveOrUpload(item.VtxStart, item.VtxCount, item.IdxStart, item.IdxCount, out int vtxBase, out int idxBase))
+        if (!_geomReady) { _dropped++; return false; }
+        if (!TryResolveOrUpload(item.VtxStart, item.VtxCount, item.IdxStart, item.IdxCount, out int vtxBase, out int idxBase, out bool newBlock))
         {
             _dropped++;
             return false;
+        }
+        if (newBlock)
+        {
+            // The frame outgrew its block mid-run: this draw and the ones after it read the next block.
+            var vbv = _vbView;
+            cmd->IASetVertexBuffers(0, 1, &vbv);
+            var ibv = _ibView;
+            cmd->IASetIndexBuffer(&ibv);
         }
         // The uniform record is its own small arena reservation (16-byte aligned; PathInstance is a 64 B multiple of
         // that, so consecutive draws pack exactly as densely as the old private bank did).
@@ -551,10 +584,12 @@ float4 PSStencilMask(VSOut i) : SV_Target
     }
 
     // Resolve (VtxStart,VtxCount,IdxStart,IdxCount) — the realization's identity in the retained slab — against this
-    // frame's dedupe map; upload once into the tail of this frame's VB/IB on a genuine miss. Fixed capacity: a full
-    // map/VB/IB never grows mid-frame, it just fails (caller drops the draw and counts it).
-    private bool TryResolveOrUpload(int vtxStart, int vtxCount, int idxStart, int idxCount, out int vtxBase, out int idxBase)
+    // block's dedupe map; upload once into the tail of the block's VB/IB on a genuine miss. A block that cannot take the
+    // upload (or whose map is at its load limit) is followed by a NEXT block from the arena (newBlock: the caller rebinds
+    // VB/IB): a frame's paths never drop for room, whatever the presize guessed.
+    private bool TryResolveOrUpload(int vtxStart, int vtxCount, int idxStart, int idxCount, out int vtxBase, out int idxBase, out bool newBlock)
     {
+        newBlock = false;
         int mask = MapCapacity - 1;
         int hash = HashKey(vtxStart, vtxCount, idxStart, idxCount) & mask;
         int i = hash, start = i;
@@ -573,17 +608,13 @@ float4 PSStencilMask(VSOut i) : SV_Target
         // MISS. Keep the map's load factor <= ~75% (mirrors PathRealizationCache.Insert's own rule) and require both
         // this frame's vertex and index BLOCKS to have room — never a partial upload. Block exhaustion also records a
         // bigger block for the next frame (bounded by the static MaxVertices/MaxIndices worst case).
-        if ((_mapCount + 1) * 4 >= MapCapacity * 3)
+        if ((_mapCount + 1) * 4 >= MapCapacity * 3
+            || vtxCount > _geomVerts - _vtxCursor || idxCount > _geomIdx - _idxCursor)
         {
-            vtxBase = 0; idxBase = 0;
-            return false;
-        }
-        if (vtxCount > _geomVerts - _vtxCursor || idxCount > _geomIdx - _idxCursor)
-        {
-            _overflowVerts += vtxCount; _overflowIdx += idxCount;
-            DemandGeometry(_vtxCursor + vtxCount, _idxCursor + idxCount);
-            vtxBase = 0; idxBase = 0;
-            return false;
+            DemandGeometry(_spentVerts + _vtxCursor + vtxCount, _spentIdx + _idxCursor + idxCount);   // one block next frame
+            if (!NextBlock(vtxCount, idxCount)) { vtxBase = 0; idxBase = 0; return false; }
+            newBlock = true;
+            i = HashKey(vtxStart, vtxCount, idxStart, idxCount) & mask;   // the map was cleared with the block
         }
 
         var srcVtx = PathRealizationCache.Shared.Vertices.Slice(vtxStart, vtxCount);

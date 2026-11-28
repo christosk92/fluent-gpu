@@ -175,6 +175,23 @@ public sealed class UploadArenaPolicy
         return true;
     }
 
+    /// <summary>True when <paramref name="bytes"/> fits the active bank after the current cursor (no side effect).</summary>
+    public bool Fits(uint bytes)
+    {
+        uint start = AlignUp(_cursor);
+        uint end = start + AlignUp(bytes);
+        return bytes != 0 && end >= start && end <= _bankBytes[_bank];
+    }
+
+    /// <summary>A reservation the active bank could not hold was served from a same-frame overflow chunk (the backend's):
+    /// fold the frame's demand (the cursor plus every overflow byte so far) into the growth target so each bank is big
+    /// enough at its next <see cref="BeginFrame"/>, WITHOUT counting a refusal (nothing was dropped).</summary>
+    public void NoteOverflow(uint frameBytes)
+    {
+        Demand(frameBytes);
+        if (frameBytes > _peak) _peak = frameBytes;
+    }
+
     /// <summary>Fold a (possibly refused) byte demand into the growth target: at least double the current bank so a
     /// pathological page converges in a couple of episodes instead of one refusal per added row, rounded up to a whole
     /// 64 KiB resource-placement granule (the allocator's real unit — asking for less buys nothing), capped at

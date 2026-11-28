@@ -21,9 +21,10 @@ namespace FluentGpu.Rhi.D3D12;
 /// the ring slot's fence value proved the submit that last used that bank has retired, so replacing the bank's
 /// buffer there cannot race an in-flight GPU read. Growth happens ONLY there — never mid-frame — because a GPU virtual
 /// address handed out by <see cref="TryReserve"/> must stay valid until the frame's LAST flush executes, and this
-/// backend flushes several times per submit (one per layer/segment boundary). A frame that outgrows its bank refuses,
-/// drops that run (exactly as an over-cap run was dropped before), and the banks pick up the larger size at their next
-/// <see cref="BeginFrame"/>; the device turns the refusal into one more full, un-skippable repaint.</para>
+/// backend flushes several times per submit (one per layer/segment boundary). A frame that outgrows its bank is served
+/// from OVERFLOW CHUNKS: extra mapped buffers created on the spot and owned by the bank, so every address already handed
+/// out stays valid and nothing is dropped. They are released at the bank's next fenced <see cref="BeginFrame"/>, which
+/// grows the bank itself to the frame's whole demand instead. Only a device that cannot create a buffer refuses.</para>
 /// </summary>
 internal sealed unsafe class UploadArena : IDisposable
 {
@@ -40,11 +41,22 @@ internal sealed unsafe class UploadArena : IDisposable
     private ID3D12Device* _device;   // non-owning; the device outlives every pipeline
     private int _bank;
 
+    // Same-frame overflow chunks, MaxChunks per bank (flat: bank * MaxChunks + k). The active bank bumps through its last one.
+    private const int MaxChunks = 8;
+    private readonly ID3D12Resource*[] _ovRes = new ID3D12Resource*[D3D12Device.FrameBankDepth * MaxChunks];
+    private readonly nint[] _ovCpu = new nint[D3D12Device.FrameBankDepth * MaxChunks];
+    private readonly ulong[] _ovGpu = new ulong[D3D12Device.FrameBankDepth * MaxChunks];
+    private readonly uint[] _ovCap = new uint[D3D12Device.FrameBankDepth * MaxChunks];
+    private readonly int[] _ovCount = new int[D3D12Device.FrameBankDepth];
+    private uint _ovCursor;     // bump offset into the active bank's last chunk
+    private uint _ovFrameBytes; // overflow bytes reserved this frame (the demand the bank grows to)
+    private long _ovLive;
+
     /// <summary>The sizing/growth rule (census + diagnostics read through it).</summary>
     public UploadArenaPolicy Policy => _policy;
 
     /// <summary>Total bytes the arena holds (all banks) — added to the D3D12 resource census.</summary>
-    public long LiveBytes => _policy.LiveBytes;
+    public long LiveBytes => _policy.LiveBytes + _ovLive;
 
     /// <summary>True when a reservation was refused during the frame just recorded (⇒ content was dropped and the
     /// banks are growing; the device owes one more full repaint).</summary>
@@ -60,8 +72,12 @@ internal sealed unsafe class UploadArena : IDisposable
     /// bank first if a previous frame asked for more. The bank is fenced at this point — see the type doc.</summary>
     public void BeginFrame(int slot)
     {
-        if (_policy.BeginFrame(slot, out int bank, out uint growTo)) Allocate(bank, growTo);
+        bool grow = _policy.BeginFrame(slot, out int bank, out uint growTo);
+        ReleaseChunks(bank);   // fenced with the bank: its last frame's overflow is no longer read
+        if (grow) Allocate(bank, growTo);
         _bank = bank;
+        _ovCursor = 0;
+        _ovFrameBytes = 0;
     }
 
     /// <summary>
@@ -77,10 +93,58 @@ internal sealed unsafe class UploadArena : IDisposable
         if (bytes <= 0) return false;
         nint mapped = _cpu[_bank];
         if (mapped == 0) return false;                       // bank could not be (re)allocated — device removed
-        if (!_policy.TryReserve((uint)bytes, out uint off)) return false;
-        cpu = (byte*)mapped + off;
-        gva = _gpu[_bank] + off;
+        if (_policy.Fits((uint)bytes) && _policy.TryReserve((uint)bytes, out uint off))
+        {
+            cpu = (byte*)mapped + off;
+            gva = _gpu[_bank] + off;
+            return true;
+        }
+        return TryReserveOverflow((uint)bytes, out cpu, out gva) || _policy.TryReserve((uint)bytes, out _);   // the last: the refusal's bookkeeping
+    }
+
+    // The bank is full: bump through the bank's last overflow chunk, opening a new one (at least the bank's size, a whole
+    // 64 KiB granule) when it cannot hold the reservation. Every address handed out earlier in the frame stays valid.
+    private bool TryReserveOverflow(uint bytes, out byte* cpu, out ulong gva)
+    {
+        cpu = null; gva = 0;
+        const uint Align = UploadArenaPolicy.Alignment, Granule = 64 * 1024;
+        uint size = (bytes + Align - 1) & ~(Align - 1);
+        int n = _ovCount[_bank], at = _bank * MaxChunks + n - 1;
+        uint start = (_ovCursor + Align - 1) & ~(Align - 1);
+        if (n == 0 || start + size > _ovCap[at])
+        {
+            if (n == MaxChunks) return false;
+            uint want = Math.Max(size, Math.Max(_policy.BytesOf(_bank), UploadArenaPolicy.DefaultInitialBytes));
+            want = (want + Granule - 1) / Granule * Granule;
+            if (!CreateMapped(want, out ID3D12Resource* res, out nint p, out ulong g)) return false;
+            at = _bank * MaxChunks + n;
+            _ovRes[at] = res; _ovCpu[at] = p; _ovGpu[at] = g; _ovCap[at] = want;
+            _ovCount[_bank] = n + 1;
+            _ovLive += want;
+            D3D12MemoryDiagnostics.Track(res, "Upload.Arena.Overflow", want);
+            start = 0;
+        }
+        cpu = (byte*)_ovCpu[at] + start;
+        gva = _ovGpu[at] + start;
+        _ovCursor = start + size;
+        _ovFrameBytes += size;
+        _policy.NoteOverflow(_policy.Cursor + _ovFrameBytes);   // the bank grows to this whole frame at its next BeginFrame
         return true;
+    }
+
+    private void ReleaseChunks(int bank)
+    {
+        for (int k = 0; k < _ovCount[bank]; k++)
+        {
+            int at = bank * MaxChunks + k;
+            if (_ovRes[at] == null) continue;
+            _ovRes[at]->Unmap(0, null);
+            D3D12MemoryDiagnostics.Release(_ovRes[at], "Upload.Arena.Overflow");
+            _ovRes[at]->Release();
+            _ovLive -= _ovCap[at];
+            _ovRes[at] = null; _ovCpu[at] = 0; _ovGpu[at] = 0; _ovCap[at] = 0;
+        }
+        _ovCount[bank] = 0;
     }
 
     // (Re)create ONE bank at `bytes`. The old buffer is released immediately: BeginFrame is the only caller and the
@@ -91,6 +155,19 @@ internal sealed unsafe class UploadArena : IDisposable
     {
         if (_device == null) return;
         Release(bank);
+        if (!CreateMapped(bytes, out ID3D12Resource* res, out nint p, out ulong g)) return;
+        _res[bank] = res;
+        _cpu[bank] = p;
+        _gpu[bank] = g;
+        D3D12MemoryDiagnostics.Track(res, $"Upload.Arena[{bank}]", bytes);
+        _policy.NoteGrown(bank, bytes);
+    }
+
+    // One persistently mapped UPLOAD buffer of `bytes`; false (nothing created) when the device refuses.
+    private bool CreateMapped(uint bytes, out ID3D12Resource* created, out nint cpu, out ulong gpu)
+    {
+        created = null; cpu = 0; gpu = 0;
+        if (_device == null) return false;
         D3D12_HEAP_PROPERTIES hp = default;
         hp.Type = D3D12_HEAP_TYPE.D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd = default;
@@ -107,18 +184,17 @@ internal sealed unsafe class UploadArena : IDisposable
         if ((int)_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAGS.D3D12_HEAP_FLAG_NONE, &rd,
                 D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_GENERIC_READ, null,
                 __uuidof<ID3D12Resource>(), (void**)&res) < 0 || res == null)
-            return;
+            return false;
         void* p;
         if ((int)res->Map(0, null, &p) < 0)
         {
             res->Release();
-            return;
+            return false;
         }
-        _res[bank] = res;
-        _cpu[bank] = (nint)p;
-        _gpu[bank] = res->GetGPUVirtualAddress();
-        D3D12MemoryDiagnostics.Track(res, $"Upload.Arena[{bank}]", bytes);
-        _policy.NoteGrown(bank, bytes);
+        created = res;
+        cpu = (nint)p;
+        gpu = res->GetGPUVirtualAddress();
+        return true;
     }
 
     private void Release(int bank)
@@ -135,7 +211,7 @@ internal sealed unsafe class UploadArena : IDisposable
 
     public void Dispose()
     {
-        for (int b = 0; b < D3D12Device.FrameBankDepth; b++) Release(b);
+        for (int b = 0; b < D3D12Device.FrameBankDepth; b++) { ReleaseChunks(b); Release(b); }
         _device = null;
     }
 }
