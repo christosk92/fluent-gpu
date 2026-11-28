@@ -110,6 +110,13 @@ public sealed class PathRealizationCache
     /// refuses a composite-only turn until it has re-recorded.</summary>
     public ulong Generation { get; private set; }
 
+    /// <summary>Vertices / indices of every realization handed out since the last record turn began (<see cref="NextFrame"/>):
+    /// what this record's path draws upload, before the backend's per-frame dedupe (an upper bound for them; a span copied
+    /// from a prior record is not counted). The backend sizes its per-frame path geometry block from it, so a scene whose
+    /// paths re-tessellate every frame never outgrows the block mid-frame.</summary>
+    public int RecordVertexDemand { get; private set; }
+    public int RecordIndexDemand { get; private set; }
+
     public ReadOnlySpan<PathVertex> Vertices => _vtxSlab.AsSpan(0, _vtxCursor);
     public ReadOnlySpan<uint> Indices => _idxSlab.AsSpan(0, _idxCursor);
 
@@ -120,6 +127,7 @@ public sealed class PathRealizationCache
     public void BeginFrame(ulong frameIndex)
     {
         _currentFrame = frameIndex;
+        RecordVertexDemand = 0; RecordIndexDemand = 0;
         bool overBudget = SlabBytes > Math.Max(GpuProfile.PathSlabBudgetBytes, _compactAtBytes);
         // A morph's replaced poses fill the slab's top half: compact them away before the next pose needs a bigger slab.
         bool mostlyDead = _vtxCursor > _vtxSlab.Length / 2 && 2 * _deadVtx > _vtxCursor
@@ -163,6 +171,7 @@ public sealed class PathRealizationCache
             _slots[slot].LastUsedFrame = _currentFrame;
             pathRef = _slots[slot].Value;
             RealizationCount++;
+            RecordVertexDemand += pathRef.VtxCount; RecordIndexDemand += pathRef.IdxCount;
             return true;
         }
 
@@ -193,6 +202,7 @@ public sealed class PathRealizationCache
                 else Insert(key, final);
                 pathRef = final;
                 RealizationCount++;
+                RecordVertexDemand += final.VtxCount; RecordIndexDemand += final.IdxCount;
                 return true;
             }
 

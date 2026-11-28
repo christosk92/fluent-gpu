@@ -75,7 +75,7 @@ public static class PathSweep
 
     private static T[] Room<T>(ref T[] a, int n)
     {
-        if (a.Length < n) a = new T[Math.Max(n, a.Length * 2)];
+        if (a.Length < n) Array.Resize(ref a, Math.Max(n, a.Length * 2));   // keeps what an accumulating caller already wrote
         return a;
     }
     private static readonly Scratch s_scratch = new();
