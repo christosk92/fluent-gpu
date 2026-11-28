@@ -175,7 +175,9 @@ public sealed partial class AnimEngine
                 AnimFlags f = _slab.At(s).Flags;
                 bool loop = (f & AnimFlags.Loop) != 0;
                 if (loop) loops++;
-                else if ((f & AnimFlags.Parked) == 0) nonLoops++;
+                // A DRIVEN row follows its source for as long as it lives (an audio level, a scroll offset): like a loop it never ends
+                // by design, so it is not one of the animations that end.
+                else if ((f & (AnimFlags.Parked | AnimFlags.Driven)) == 0) nonLoops++;
                 // Parked/Done/Driven rows are never TIMER-due: parked is quiesced, done retires this tick, driven is
                 // event-woken by its signal write (that was the whole point — a paused playhead costs zero frames).
                 // A PAUSED row (SetPaused) neither moves nor ages, so it owes no frame either, and a HELD one (SetHeld) only
@@ -236,7 +238,7 @@ public sealed partial class AnimEngine
     /// <see cref="NextDueMs"/>.</summary>
     public int LoopCount { get { RefreshCensus(); return _loopCount; } }
 
-    /// <summary>Live rows that are NOT loops and not parked: the animations that end. 0 while <see cref="HasActive"/> holds means
+    /// <summary>Live rows that are NOT loops, not driven and not parked: the animations that end. 0 while <see cref="HasActive"/> holds means
     /// every row that keeps the clock running is a loop (a marquee, a looping indicator), motion that never ends by design: what
     /// a "wait until nothing moves" settle (the app's inspector) must not wait for. Census/diagnostics only, like
     /// <see cref="LoopCount"/>; memoized with <see cref="NextDueMs"/>.</summary>
