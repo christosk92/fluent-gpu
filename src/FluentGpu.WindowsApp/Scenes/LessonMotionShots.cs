@@ -292,3 +292,55 @@ sealed class PathCrowdShot : Component
         return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
     }
 }
+
+/// <summary>
+/// <c>--shot bars-apart</c>: the take-apart's "sum" plate — six 150-bar waveform paths and a plate, all with
+/// <see cref="PathEl.Space"/> and <see cref="PathEl.Morph"/>. Odd beats tilt the plate into the scene, every beat morphs the
+/// bars, so the projected bars re-tessellate every frame. Each layer has its own opaque colour on a strip of its own, so
+/// a frame that dropped a layer is countable from the pixels.
+/// </summary>
+sealed class BarsApartShot : Component
+{
+    const float W = 720f, H = 300f;
+    static readonly ColorF[] Inks =
+    [
+        ColorF.FromRgba(255, 0, 0), ColorF.FromRgba(0, 255, 0), ColorF.FromRgba(0, 0, 255),
+        ColorF.FromRgba(255, 255, 0), ColorF.FromRgba(255, 0, 255), ColorF.FromRgba(0, 255, 255),
+    ];
+
+    public override Element Render()
+    {
+        int beat = OffscreenShot.Beat.Value;
+        var cam = new Space3D { Perspective = 1700f, OriginX = W / 2, OriginY = H / 2 };
+        var space = beat % 2 == 1 ? cam with { RotateX = 10f, RotateY = -56f, Scale = 0.84f, TranslateZ = 230f } : cam;
+        var motion = MotionTokenDef.Eased(1150f, Easing.FluentDecelerate);
+        var morph = MotionTokenDef.Eased(600f, Easing.FluentDecelerate);
+        var kids = new Element[7];
+        kids[0] = new PathEl { Width = W, Height = H, Geometry = Plate(), Fill = ColorF.FromRgba(0x26, 0x24, 0x28), Space = space, SpaceMotion = motion, Morph = morph };
+        for (int l = 0; l < 6; l++)
+            kids[l + 1] = new PathEl { Width = W, Height = H, Geometry = Bars(beat, l), Fill = Inks[l], Space = space, SpaceMotion = motion, Morph = morph };
+        return new BoxEl { Width = W, Height = H, ZStack = true, Children = kids };
+    }
+
+    // Layer l owns the strip l of six across the plate's height: 150 bars whose heights change with the beat.
+    static PathData Bars(int k, int l)
+    {
+        var b = new PathBuilder();
+        const int N = 150;
+        float bw = (W - 40f) / N, strip = (H - 20f) / 6f, mid = 10f + strip * (l + 0.5f);
+        for (int i = 0; i < N; i++)
+        {
+            float h = strip * (0.12f + 0.36f * MathF.Abs(MathF.Sin(i * (0.21f + 0.03f * l) + 1.3f * k)));
+            float x = 20f + i * bw;
+            b.MoveTo(x, mid - h); b.LineTo(x + bw * 0.7f, mid - h); b.LineTo(x + bw * 0.7f, mid + h); b.LineTo(x, mid + h); b.Close();
+        }
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+
+    static PathData Plate()
+    {
+        var b = new PathBuilder();
+        b.MoveTo(0f, 0f); b.LineTo(W, 0f); b.LineTo(W, H); b.LineTo(0f, H); b.Close();
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+}

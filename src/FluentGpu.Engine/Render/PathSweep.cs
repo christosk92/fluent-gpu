@@ -103,7 +103,7 @@ public static class PathSweep
     /// muddying near-boundary samples). The plain overload omits it — production callers never need the split.</summary>
     internal static void Tessellate(ReadOnlySpan<Point2> points, ReadOnlySpan<int> starts, ReadOnlySpan<int> counts,
         FillRule rule, float deviceScale, out ReadOnlySpan<PathVertex> vtx, out ReadOnlySpan<uint> idx, out RectF bounds,
-        out int fillIdxCount)
+        out int fillIdxCount, bool knownDisjoint = false)
     {
         var s = s_scratch;
         s.Clear();
@@ -151,7 +151,8 @@ public static class PathSweep
             // Contours whose boxes do not overlap cannot share a pixel, so no winding crosses between them: each one is
             // triangulated on its own (a bar waveform of 150 rectangles is 300 triangles, not the joint sweep's
             // bands x bars trapezoids, ~12k vertices). Any overlap keeps the joint sweep (a donut, a glyph's hole).
-            if (ContoursDisjoint(s, points, starts, counts))
+            // knownDisjoint: the caller decided it before a projection that can make disjoint contours' boxes overlap.
+            if (knownDisjoint || ContoursDisjoint(s, points, starts, counts))
             {
                 for (int c = 0; c < starts.Length; c++)
                 {

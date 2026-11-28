@@ -207,6 +207,11 @@ public sealed class PathData
 
     /// <summary>The morph scratch's writable points (see the internal constructor).</summary>
     internal Span<Point2> ScratchPoints => _points;
+
+    /// <summary>Set only on a projection scratch (<see cref="PathProjectState"/>): its contours are known not to overlap,
+    /// decided on the UNPROJECTED geometry. A projection maps disjoint shapes to disjoint shapes, but their boxes can
+    /// overlap after it (a tilted row of bars), so the tessellator's own box test would refuse the per-contour route.</summary>
+    internal bool KnownDisjoint { get; set; }
 }
 
 /// <summary>
@@ -372,9 +377,20 @@ public sealed class PathProjectState
     private ushort _posedScaleQ;
     private bool _any;
 
+    // Per-contour control-point boxes of the source (the disjointness test before projection), sized at construction.
+    private readonly float[] _x0, _x1, _y0, _y1, _keys;
+    private readonly int[] _order;
+
     // The scratch's ControlBounds stay the unprojected hull: nothing reads a PathData's ControlBounds at record time (the
     // command bounds are the realization's own, projected).
-    internal PathProjectState(PathData shape) => _scratch = new PathData(shape, shape.ControlBounds);
+    internal PathProjectState(PathData shape)
+    {
+        _scratch = new PathData(shape, shape.ControlBounds);
+        int contours = 0;
+        foreach (PathVerb v in shape.Verbs) if (v == PathVerb.MoveTo) contours++;
+        _x0 = new float[contours]; _x1 = new float[contours]; _y0 = new float[contours]; _y1 = new float[contours];
+        _keys = new float[contours]; _order = new int[contours];
+    }
 
     /// <summary>True when this scratch can carry <paramref name="geometry"/>'s verb stream.</summary>
     internal bool Fits(PathData? geometry) => geometry is not null && geometry.SameVerbs(_scratch);
@@ -388,10 +404,49 @@ public sealed class PathProjectState
         if (!_any || sourceMoved || !ReferenceEquals(source, _source) || space != _posed)
         {
             space.ProjectAll(source.Points, _scratch.ScratchPoints);
+            if (sourceMoved || !ReferenceEquals(source, _source) || !_any) _scratch.KnownDisjoint = ContoursDisjoint(source);
             _source = source; _posed = space; _any = true;
             refresh = true;
         }
         if (scaleQ != _posedScaleQ) { _posedScaleQ = scaleQ; refresh = true; }
         return _scratch;
+    }
+
+    // True when no two contours' control-point boxes overlap (a curve stays inside its control hull, so this is safe for
+    // curves too). Sorted by left edge; each box is tested only against the boxes that start before it ends.
+    private bool ContoursDisjoint(PathData source)
+    {
+        ReadOnlySpan<PathVerb> verbs = source.Verbs;
+        ReadOnlySpan<Point2> pts = source.Points;
+        int m = -1, pi = 0;
+        for (int vi = 0; vi < verbs.Length; vi++)
+        {
+            int take = verbs[vi] switch { PathVerb.MoveTo or PathVerb.LineTo => 1, PathVerb.QuadTo => 2, PathVerb.CubicTo => 3, _ => 0 };
+            if (verbs[vi] == PathVerb.MoveTo)
+            {
+                if (++m >= _x0.Length) return false;
+                _x0[m] = _y0[m] = float.MaxValue; _x1[m] = _y1[m] = float.MinValue;
+            }
+            for (int k = 0; k < take && m >= 0; k++, pi++)
+            {
+                Point2 p = pts[pi];
+                if (p.X < _x0[m]) _x0[m] = p.X; if (p.X > _x1[m]) _x1[m] = p.X;
+                if (p.Y < _y0[m]) _y0[m] = p.Y; if (p.Y > _y1[m]) _y1[m] = p.Y;
+            }
+        }
+        int n = m + 1;
+        if (n < 2) return false;
+        for (int c = 0; c < n; c++) { _order[c] = c; _keys[c] = _x0[c]; }
+        _keys.AsSpan(0, n).Sort(_order.AsSpan(0, n));   // keys with items: the sort that allocates nothing
+        for (int i = 0; i < n; i++)
+        {
+            int ci = _order[i];
+            for (int j = i + 1; j < n && _x0[_order[j]] < _x1[ci]; j++)
+            {
+                int cj = _order[j];
+                if (_y0[cj] < _y1[ci] && _y0[ci] < _y1[cj]) return false;
+            }
+        }
+        return true;
     }
 }
