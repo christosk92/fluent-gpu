@@ -97,7 +97,8 @@ public ref struct PathTessellator
 
         float tol = 0.25f / _deviceScale;
         PathFlatten.Flatten(path, tol, _deviceScale, out var pts, out var starts, out var counts, out _);
-        PathSweep.Tessellate(pts, starts, counts, rule, _deviceScale, out var svtx, out var sidx, out var sbounds);
+        PathSweep.Tessellate(pts, starts, counts, rule, _deviceScale, out var svtx, out var sidx, out var sbounds, out _,
+            knownDisjoint: path.KnownDisjoint);
         return Publish(svtx, sidx, sbounds, 0f, out r);
     }
 

@@ -50,15 +50,16 @@ public sealed class UploadArenaPolicy
     /// <summary>Per-bank ceiling the reference backend uses. Must stay ≥ <see cref="PipelineWorstCaseBytes"/> or a
     /// legitimately maximal frame could never be served no matter how often the arena grew (the headless
     /// <c>arena.worst-case</c> gate asserts exactly that).</summary>
-    public const uint DefaultMaxBytes = 2 * 1024 * 1024;
+    public const uint DefaultMaxBytes = 4 * 1024 * 1024;
 
     /// <summary>The FULL-FRAME worst case of every pipeline that shares the arena, i.e. the sum of their own per-frame
     /// caps: round-rect 4096×144 B + shadow 1024×80 B + arc 1024×80 B + polyline 1024×96 B + gradient 512×192 B +
-    /// image 1024×176 B + path (16384×16 B vertices, 32768×4 B indices, 512×64 B instances) = 1,556,480 B ≈ 1.48 MiB.
+    /// image 1024×176 B + path (65536×16 B vertices, 196608×4 B indices, 512×64 B instances) = 2,960,384 B ≈ 2.82 MiB
+    /// (the path block grew for scenes that re-tessellate many large paths every frame: PathEl.Morph / PathEl.Space).
     /// This is the number "do not shrink below what a full frame can need" is measured against; the arena starts far
     /// below it and grows into it on demand instead of reserving it unconditionally three times over.</summary>
     public const uint PipelineWorstCaseBytes = 4096 * 144 + 1024 * 80 + 1024 * 80 + 1024 * 96 + 512 * 192
-                                            + 1024 * 176 + 16384 * 16 + 32768 * 4 + 512 * 64;
+                                            + 1024 * 176 + 65536 * 16 + 196608 * 4 + 512 * 64;
 
     private readonly uint[] _bankBytes;   // bytes actually ALLOCATED per bank (0 = not allocated yet)
     private uint _cursor;                 // bump offset into the active bank, reset per frame
@@ -172,6 +173,23 @@ public sealed class UploadArenaPolicy
         _cursor = end;
         if (end > _peak) _peak = end;
         return true;
+    }
+
+    /// <summary>True when <paramref name="bytes"/> fits the active bank after the current cursor (no side effect).</summary>
+    public bool Fits(uint bytes)
+    {
+        uint start = AlignUp(_cursor);
+        uint end = start + AlignUp(bytes);
+        return bytes != 0 && end >= start && end <= _bankBytes[_bank];
+    }
+
+    /// <summary>A reservation the active bank could not hold was served from a same-frame overflow chunk (the backend's):
+    /// fold the frame's demand (the cursor plus every overflow byte so far) into the growth target so each bank is big
+    /// enough at its next <see cref="BeginFrame"/>, WITHOUT counting a refusal (nothing was dropped).</summary>
+    public void NoteOverflow(uint frameBytes)
+    {
+        Demand(frameBytes);
+        if (frameBytes > _peak) _peak = frameBytes;
     }
 
     /// <summary>Fold a (possibly refused) byte demand into the growth target: at least double the current bank so a

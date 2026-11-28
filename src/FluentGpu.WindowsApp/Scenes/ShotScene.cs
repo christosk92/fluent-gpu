@@ -69,6 +69,14 @@ sealed class ShotScene : Component
         // (Horizon), a baseline area with a 3-stop amplitude gradient (Aurora) and a white stroke ribbon (outlines).
         // Run: --screenshot series.png --shot series. v1 has NO AA fringe — soft gradient edges are the expected look.
         "series" => CenterShot(SeriesShot()),
+        // PathEl.Morph (LessonMotionShots.cs): run with --offscreen --beat 10,30 --at ... to capture the glide mid-flight.
+        "path-morph" => CenterShot(Embed.Comp(() => new PathMorphShot())),
+        // PathEl.Space (LessonMotionShots.cs): the Mix lesson's take-apart; --offscreen --beat 10,130 --at ... mid-flight.
+        "take-apart" => CenterShot(Embed.Comp(() => new TakeApartShot())),
+        // Path-drop regression scene (LessonMotionShots.cs): 24 sibling wedges + opacity-0 Space planes beside a morph.
+        "path-crowd" => CenterShot(Embed.Comp(() => new PathCrowdShot())),
+        // Projected bar waveforms (LessonMotionShots.cs): six 150-bar paths with Space + Morph, re-tessellated every frame.
+        "bars-apart" => CenterShot(Embed.Comp(() => new BarsApartShot())),
         // Edge-fade subsystem: alpha feather (+ optional blur) following the rounded corners (the curve).
         "edgefade" => new BoxEl
         {

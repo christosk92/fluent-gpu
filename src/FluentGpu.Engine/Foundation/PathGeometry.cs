@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace FluentGpu.Foundation;
@@ -180,4 +181,272 @@ public sealed class PathData
     /// changing the fill rule changes what gets tessellated and hit-tested, so it demands a new cache key exactly like
     /// a geometry edit does. The result starts un-interned (<see cref="GeometryId"/> 0).</summary>
     public PathData WithRule(PathContentEpoch epoch, FillRule rule) => new(epoch, _verbs, _points, rule, ControlBounds);
+
+    /// <summary>True when <paramref name="other"/> has this path's exact verb stream (so the same point count): the one
+    /// condition under which a <c>PathEl.Morph</c> interpolates point by point instead of snapping.</summary>
+    public bool SameVerbs(PathData other)
+        => MemoryMarshal.AsBytes(Verbs).SequenceEqual(MemoryMarshal.AsBytes(other.Verbs));
+
+    /// <summary>True when <paramref name="other"/> has this path's exact verbs AND points (bitwise).</summary>
+    public bool SameContent(PathData other)
+        => SameVerbs(other) && MemoryMarshal.AsBytes(Points).SequenceEqual(MemoryMarshal.AsBytes(other.Points));
+
+    /// <summary>The morph scratch (<see cref="PathMorphState"/>): <paramref name="shape"/>'s verbs and rule over a private
+    /// point buffer the recorder rewrites in place on every morph frame, under ONE epoch minted here. The single licensed
+    /// exception to this type's immutability: it never leaves the engine, only the recorder writes it, and every rewrite
+    /// re-tessellates through <c>PathRealizationCache</c>'s refresh path (the key stays, its triangles are replaced), so no
+    /// stale realization is ever replayed. <paramref name="hull"/> bounds every pose the morph can take.</summary>
+    internal PathData(PathData shape, in RectF hull)
+    {
+        Epoch = PathContentEpoch.Mint();
+        Rule = shape.Rule;
+        _verbs = shape._verbs;          // immutable and shared: never written
+        _points = shape._points.Length == 0 ? s_emptyPoints : new Point2[shape._points.Length];
+        ControlBounds = hull;
+    }
+
+    /// <summary>The morph scratch's writable points (see the internal constructor).</summary>
+    internal Span<Point2> ScratchPoints => _points;
+
+    /// <summary>Set only on a projection scratch (<see cref="PathProjectState"/>): its contours are known not to overlap,
+    /// decided on the UNPROJECTED geometry. A projection maps disjoint shapes to disjoint shapes, but their boxes can
+    /// overlap after it (a tilted row of bars), so the tessellator's own box test would refuse the per-contour route.</summary>
+    internal bool KnownDisjoint { get; set; }
+}
+
+/// <summary>
+/// One in-flight <c>PathEl.Morph</c>: the points that were on screen when the morph (re)started (<see cref="From"/>,
+/// immutable once built) and a scratch <see cref="PathData"/> with the target's verbs that the recorder poses each frame:
+/// point i = lerp(From[i], target[i], t), t being the presented <c>AnimChannel.PathMorph</c> progress. Built by the
+/// reconciler on the edge where a geometry changes (all allocation happens there); the recorder only writes the scratch.
+/// A retarget builds a NEW state from the presented pose, so a state is never shared by two morphs.
+/// </summary>
+public sealed class PathMorphState
+{
+    private readonly Point2[] _from;
+    private readonly PathData _scratch;
+    private float _posedT = float.NaN;
+    private ushort _posedScaleQ;
+
+    /// <summary>A morph from <paramref name="from"/> (the presented points, <paramref name="target"/>'s point count) to
+    /// <paramref name="target"/>.</summary>
+    internal PathMorphState(Point2[] from, PathData target)
+    {
+        _from = from;
+        RectF t = target.ControlBounds;
+        float l = t.X, tp = t.Y, r = t.Right, b = t.Bottom;
+        for (int i = 0; i < from.Length; i++)
+        {
+            Point2 p = from[i];
+            if (p.X < l) l = p.X; if (p.X > r) r = p.X;
+            if (p.Y < tp) tp = p.Y; if (p.Y > b) b = p.Y;
+        }
+        _scratch = new PathData(target, RectF.FromLTRB(l, tp, r, b));
+    }
+
+    /// <summary>The points this morph started from.</summary>
+    internal ReadOnlySpan<Point2> From => _from;
+
+    /// <summary>Write the pose at progress <paramref name="t"/> toward <paramref name="target"/> into
+    /// <paramref name="dst"/> (target's point count). <paramref name="state"/> null = no morph: the target itself.</summary>
+    internal static void Pose(PathMorphState? state, PathData target, float t, Span<Point2> dst)
+    {
+        ReadOnlySpan<Point2> to = target.Points;
+        if (state is null || state._from.Length != to.Length) { to.CopyTo(dst); return; }
+        ReadOnlySpan<Point2> from = state._from;
+        for (int i = 0; i < to.Length; i++)
+            dst[i] = new Point2(from[i].X + (to[i].X - from[i].X) * t, from[i].Y + (to[i].Y - from[i].Y) * t);
+    }
+
+    /// <summary>Recorder side: the geometry to draw at progress <paramref name="t"/>. <paramref name="refresh"/> is true when
+    /// the scratch was re-posed (a new t) or is drawn at another scale than last time, so the caller must re-tessellate
+    /// rather than hit the scratch's previous realization. Zero allocation.</summary>
+    internal PathData Present(PathData target, float t, ushort scaleQ, out bool refresh)
+    {
+        refresh = false;
+        if (t != _posedT)
+        {
+            Pose(this, target, t, _scratch.ScratchPoints);
+            _posedT = t;
+            refresh = true;
+        }
+        if (scaleQ != _posedScaleQ) { _posedScaleQ = scaleQ; refresh = true; }
+        return _scratch;
+    }
+}
+
+/// <summary>
+/// A path's place in a 3D scene seen through a perspective camera — CSS <c>perspective(Perspective)</c> on a stage whose
+/// perspective-origin and transform-origin are (<see cref="OriginX"/>, <see cref="OriginY"/>), with
+/// <c>rotateX(RotateX) rotateY(RotateY) scale(Scale)</c> on the scene and <c>translateZ(TranslateZ)</c> on the plane:
+/// a geometry point p maps to q = RX · RY · S · (p − origin, TranslateZ), then to origin + q.xy · d / (d − q.z). Degrees
+/// and DIP, in the space the path's <c>Geometry</c> is authored in (node-local DIP without a view box). +Z is toward the
+/// viewer, +Y down. <see cref="Perspective"/> 0 = no foreshortening. The parameterless value is the identity (draws
+/// exactly as a path without a space). Never use <c>default(Space3D)</c>: its Scale is 0.
+/// </summary>
+public readonly record struct Space3D
+{
+    public float RotateX { get; init; }
+    public float RotateY { get; init; }
+    public float TranslateZ { get; init; }
+    public float Scale { get; init; }
+    public float Perspective { get; init; }
+    public float OriginX { get; init; }
+    public float OriginY { get; init; }
+
+    public Space3D() { Scale = 1f; }
+
+    /// <summary>True when every point maps to itself (no rotation, depth or scale), whatever the camera and origin.</summary>
+    public bool IsIdentity => RotateX == 0f && RotateY == 0f && TranslateZ == 0f && Scale == 1f;
+
+    /// <summary>Every field interpolated by <paramref name="t"/> (a CSS transition's per-function interpolation).</summary>
+    public static Space3D Lerp(in Space3D a, in Space3D b, float t) => new()
+    {
+        RotateX = a.RotateX + (b.RotateX - a.RotateX) * t,
+        RotateY = a.RotateY + (b.RotateY - a.RotateY) * t,
+        TranslateZ = a.TranslateZ + (b.TranslateZ - a.TranslateZ) * t,
+        Scale = a.Scale + (b.Scale - a.Scale) * t,
+        Perspective = a.Perspective + (b.Perspective - a.Perspective) * t,
+        OriginX = a.OriginX + (b.OriginX - a.OriginX) * t,
+        OriginY = a.OriginY + (b.OriginY - a.OriginY) * t,
+    };
+
+    /// <summary>The scene point <paramref name="p"/> is carried to (before the camera): x, y relative to the origin, z
+    /// toward the viewer. Sort planes back to front by the Z of their centres.</summary>
+    public (float X, float Y, float Z) ToScene(Point2 p)
+    {
+        var k = new Kernel(in this);
+        return k.ToScene(p);
+    }
+
+    /// <summary>Where <paramref name="p"/> lands on screen (same space as <paramref name="p"/>) — the recorder's mapping, for
+    /// placing an unprojected label or caption at a plane's projected point. A point at or behind the camera is pinned just
+    /// in front of it.</summary>
+    public Point2 Project(Point2 p)
+    {
+        var k = new Kernel(in this);
+        return k.Project(p);
+    }
+
+    /// <summary>Project every point of <paramref name="src"/> into <paramref name="dst"/> (the trig evaluated once).</summary>
+    public void ProjectAll(ReadOnlySpan<Point2> src, Span<Point2> dst)
+    {
+        var k = new Kernel(in this);
+        int n = Math.Min(src.Length, dst.Length);
+        for (int i = 0; i < n; i++) dst[i] = k.Project(src[i]);
+    }
+
+    private readonly struct Kernel
+    {
+        private readonly float _ox, _oy, _s, _z, _cy, _sy, _cx, _sx, _d;
+
+        public Kernel(in Space3D sp)
+        {
+            _ox = sp.OriginX; _oy = sp.OriginY; _s = sp.Scale; _z = sp.TranslateZ; _d = sp.Perspective;
+            float ry = sp.RotateY * (MathF.PI / 180f), rx = sp.RotateX * (MathF.PI / 180f);
+            _cy = MathF.Cos(ry); _sy = MathF.Sin(ry); _cx = MathF.Cos(rx); _sx = MathF.Sin(rx);
+        }
+
+        public (float X, float Y, float Z) ToScene(Point2 p)
+        {
+            float x = (p.X - _ox) * _s, y = (p.Y - _oy) * _s;
+            float x1 = _cy * x + _sy * _z, z1 = -_sy * x + _cy * _z;   // rotateY (CSS rotate3d(0,1,0,a))
+            float y2 = _cx * y - _sx * z1, z2 = _sx * y + _cx * z1;     // rotateX (CSS rotate3d(1,0,0,a))
+            return (x1, y2, z2);
+        }
+
+        public Point2 Project(Point2 p)
+        {
+            var (x, y, z) = ToScene(p);
+            float k = _d > 0f ? _d / MathF.Max(_d - z, _d * 1e-3f) : 1f;
+            return new Point2(_ox + x * k, _oy + y * k);
+        }
+    }
+}
+
+/// <summary>
+/// The recorder-owned scratch a <c>PathEl.Space</c> draws through: a <see cref="PathData"/> with the source geometry's verbs
+/// whose points are the source's projected by the presented <see cref="Space3D"/>. Built by the reconciler (the edge's one
+/// allocation) for one verb stream; the recorder re-projects in place only when the space, the source or the scale moved.
+/// </summary>
+public sealed class PathProjectState
+{
+    private readonly PathData _scratch;
+    private PathData? _source;
+    private Space3D _posed;
+    private ushort _posedScaleQ;
+    private bool _any;
+
+    // Per-contour control-point boxes of the source (the disjointness test before projection), sized at construction.
+    private readonly float[] _x0, _x1, _y0, _y1, _keys;
+    private readonly int[] _order;
+
+    // The scratch's ControlBounds stay the unprojected hull: nothing reads a PathData's ControlBounds at record time (the
+    // command bounds are the realization's own, projected).
+    internal PathProjectState(PathData shape)
+    {
+        _scratch = new PathData(shape, shape.ControlBounds);
+        int contours = 0;
+        foreach (PathVerb v in shape.Verbs) if (v == PathVerb.MoveTo) contours++;
+        _x0 = new float[contours]; _x1 = new float[contours]; _y0 = new float[contours]; _y1 = new float[contours];
+        _keys = new float[contours]; _order = new int[contours];
+    }
+
+    /// <summary>True when this scratch can carry <paramref name="geometry"/>'s verb stream.</summary>
+    internal bool Fits(PathData? geometry) => geometry is not null && geometry.SameVerbs(_scratch);
+
+    /// <summary>Recorder side: <paramref name="source"/> (the target geometry, or a morph's pose — <paramref name="sourceMoved"/>
+    /// says its points were just rewritten) projected through <paramref name="space"/>. <paramref name="refresh"/> as
+    /// <see cref="PathMorphState.Present"/>. Zero allocation.</summary>
+    internal PathData Present(PathData source, in Space3D space, ushort scaleQ, bool sourceMoved, out bool refresh)
+    {
+        refresh = false;
+        if (!_any || sourceMoved || !ReferenceEquals(source, _source) || space != _posed)
+        {
+            space.ProjectAll(source.Points, _scratch.ScratchPoints);
+            if (sourceMoved || !ReferenceEquals(source, _source) || !_any) _scratch.KnownDisjoint = ContoursDisjoint(source);
+            _source = source; _posed = space; _any = true;
+            refresh = true;
+        }
+        if (scaleQ != _posedScaleQ) { _posedScaleQ = scaleQ; refresh = true; }
+        return _scratch;
+    }
+
+    // True when no two contours' control-point boxes overlap (a curve stays inside its control hull, so this is safe for
+    // curves too). Sorted by left edge; each box is tested only against the boxes that start before it ends.
+    private bool ContoursDisjoint(PathData source)
+    {
+        ReadOnlySpan<PathVerb> verbs = source.Verbs;
+        ReadOnlySpan<Point2> pts = source.Points;
+        int m = -1, pi = 0;
+        for (int vi = 0; vi < verbs.Length; vi++)
+        {
+            int take = verbs[vi] switch { PathVerb.MoveTo or PathVerb.LineTo => 1, PathVerb.QuadTo => 2, PathVerb.CubicTo => 3, _ => 0 };
+            if (verbs[vi] == PathVerb.MoveTo)
+            {
+                if (++m >= _x0.Length) return false;
+                _x0[m] = _y0[m] = float.MaxValue; _x1[m] = _y1[m] = float.MinValue;
+            }
+            for (int k = 0; k < take && m >= 0; k++, pi++)
+            {
+                Point2 p = pts[pi];
+                if (p.X < _x0[m]) _x0[m] = p.X; if (p.X > _x1[m]) _x1[m] = p.X;
+                if (p.Y < _y0[m]) _y0[m] = p.Y; if (p.Y > _y1[m]) _y1[m] = p.Y;
+            }
+        }
+        int n = m + 1;
+        if (n < 2) return false;
+        for (int c = 0; c < n; c++) { _order[c] = c; _keys[c] = _x0[c]; }
+        _keys.AsSpan(0, n).Sort(_order.AsSpan(0, n));   // keys with items: the sort that allocates nothing
+        for (int i = 0; i < n; i++)
+        {
+            int ci = _order[i];
+            for (int j = i + 1; j < n && _x0[_order[j]] < _x1[ci]; j++)
+            {
+                int cj = _order[j];
+                if (_y0[cj] < _y1[ci] && _y0[ci] < _y1[cj]) return false;
+            }
+        }
+        return true;
+    }
 }

@@ -44,6 +44,8 @@ public sealed partial class AnimEngine
             case AnimChannel.BrushFade:
             case AnimChannel.HoverFade:
             case AnimChannel.PressFade:
+            case AnimChannel.PathMorph:
+            case AnimChannel.PathSpace:
                 CancelReplaceRow(node, ch);
                 if (_scene.IsLive(node)) WriteSideTable(ch, node, to);
                 return true;

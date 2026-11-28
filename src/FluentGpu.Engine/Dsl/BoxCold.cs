@@ -157,6 +157,7 @@ internal sealed class BoxColdInput : IEquatable<BoxColdInput>
     public bool FocusRingHost;
     public bool TakesUnfocusedKeys;
     public NodeAttachment? Attachment;
+    public string? AutomationName;
 
     public BoxColdInput CloneFor(BoxEl owner)
     {
@@ -187,7 +188,8 @@ internal sealed class BoxColdInput : IEquatable<BoxColdInput>
             && EqualityComparer<bool>.Default.Equals(HoverScopeTransparent, o.HoverScopeTransparent)
             && EqualityComparer<bool>.Default.Equals(FocusRingHost, o.FocusRingHost)
             && EqualityComparer<bool>.Default.Equals(TakesUnfocusedKeys, o.TakesUnfocusedKeys)
-            && EqualityComparer<NodeAttachment?>.Default.Equals(Attachment, o.Attachment);
+            && EqualityComparer<NodeAttachment?>.Default.Equals(Attachment, o.Attachment)
+            && string.Equals(AutomationName, o.AutomationName, StringComparison.Ordinal);
     }
 
     public override bool Equals(object? obj) => Equals(obj as BoxColdInput);

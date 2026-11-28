@@ -5775,6 +5775,57 @@ public sealed partial class TreeReconciler
     /// of its <see cref="InteractionAnim"/> row back to the defaults a fresh row carries, keeping the live progress
     /// (HoverT/PressT and their targets, which the hover/press colour fades ride). Without it the previous element's
     /// HoverScale/PressScale kept scaling the node on hover. Writes only when a row exists and differs.</summary>
+    /// <summary>PathEl.Morph planning for an update of a shown path. Carries an in-flight morph forward while the geometry
+    /// content is unchanged; starts one (true: seed the progress) when <see cref="PathEl.Morph"/> is set and the new
+    /// geometry has the shown one's verb stream, from the PRESENTED pose (a running morph's current point, else the shown
+    /// geometry); otherwise snaps (no state) and stops a running progress row.</summary>
+    /// <summary>PathEl.Space planning: an unchanged space carries a running transition forward; a changed one starts a
+    /// transition (true) from the PRESENTED space when <see cref="PathEl.SpaceMotion"/> is set, else snaps. The projection
+    /// scratch is kept while it fits the geometry's verbs, built when a non-identity space first needs one, and dropped
+    /// when the space is (and stays) the identity.</summary>
+    private static bool PlanPathSpace(PathEl pe, bool fresh, in PathSpec shown, out Space3D? from, out float t, out PathProjectState? projector)
+    {
+        Space3D target = pe.Space ?? new Space3D();
+        Space3D presented = fresh ? target : shown.PresentedSpace;
+        bool seed = false;
+        from = null; t = 1f;
+        if (!fresh && target == (shown.Space ?? new Space3D()))
+        {
+            from = shown.SpaceFrom; t = shown.SpaceT;   // the same target: a running transition runs on
+        }
+        else if (!fresh && pe.SpaceMotion is not null && presented != target)
+        {
+            from = presented; t = 0f;
+            seed = true;
+        }
+        bool needs = !target.IsIdentity || (from is { } f && !f.IsIdentity);
+        projector = !needs ? null
+            : !fresh && shown.Projector is { } kept && kept.Fits(pe.Geometry) ? kept
+            : pe.Geometry is { VerbCount: > 0 } g ? new PathProjectState(g) : null;
+        return seed;
+    }
+
+    private bool PlanPathMorph(NodeHandle node, PathEl pe, in PathSpec shown, out PathMorphState? morph, out float morphT)
+    {
+        PathData? to = pe.Geometry, was = shown.Geometry;
+        morph = null; morphT = 1f;
+        if (to is not null && was is not null && (ReferenceEquals(to, was) || to.SameContent(was)))
+        {
+            morph = shown.Morph; morphT = shown.MorphT;   // the same target: a running morph runs on
+            return false;
+        }
+        if (pe.Morph is null || to is null || was is null || to.PointCount == 0 || !to.SameVerbs(was) || Anim is null)
+        {
+            if (shown.Morph is not null) Anim?.Cancel(node, AnimChannel.PathMorph);
+            return false;
+        }
+        var from = new Point2[to.PointCount];   // the edge's one allocation pair (this + the scratch)
+        PathMorphState.Pose(shown.Morph, was, shown.MorphT, from);
+        morph = new PathMorphState(from, to);
+        morphT = 0f;
+        return true;
+    }
+
     private void ResetInteractAuthoring(NodeHandle node)
     {
         if ((_scene.Flags(node) & NodeFlags.InteractionAnim) == 0 || !_scene.TryGetInteract(node, out InteractionAnim cur)) return;
@@ -6209,6 +6260,7 @@ public sealed partial class TreeReconciler
 
                 ref InteractionInfo ii = ref _scene.Interaction(node);
                 ii.Role = b.Role;
+                _scene.SetAutomationName(node, b.AutomationName);
                 // ClickRequestsContext (input-a11y §6.5.1) IMPLIES ClickBit — the node hit-tests / presses / hovers /
                 // focuses exactly like an OnClick target — but the click-handler column stays NULL: the bit-16
                 // discriminator redirects an activation into the context-request funnel (RequestContextFrom) instead of
@@ -6614,8 +6666,36 @@ public sealed partial class TreeReconciler
                 }
                 else if (!isMount) ResetInteractAuthoring(node);
 
+                // PathEl.Morph: a geometry with the shown one's verb stream travels from the presented pose (the side
+                // table seeds AFTER SetPath, so a snapping seed lands on the new spec); anything else snaps.
+                PathMorphState? morph = null;
+                float morphT = 1f;
+                bool seedMorph = false;
+                PathSpec shown = default;
+                bool hasShown = !isMount && _scene.TryGetPath(node, out shown);
+                if (hasShown) seedMorph = PlanPathMorph(node, pe, in shown, out morph, out morphT);
+                bool seedSpace = PlanPathSpace(pe, !hasShown, in shown, out Space3D? spaceFrom, out float spaceT, out PathProjectState? projector);
+                if (hasShown && !float.IsNaN(pe.BrushTransitionMs) && pe.BrushTransitionMs > 0f
+                    && (shown.Fill != pe.Fill || shown.StrokeColor != pe.StrokeColor))
+                    SeedPathColorFade(node, in shown, pe.Fill, pe.StrokeColor, pe.BrushTransitionMs);
                 _scene.SetPath(node, new PathSpec(pe.Geometry, pe.Fill, pe.Rule, pe.StrokeColor, pe.Stroke,
-                    pe.TrimStart, pe.TrimEnd, pe.TrimMode, pe.ViewBoxW, pe.ViewBoxH, pe.HitTestGeometry));
+                    pe.TrimStart, pe.TrimEnd, pe.TrimMode, pe.ViewBoxW, pe.ViewBoxH, pe.HitTestGeometry, morph, morphT,
+                    pe.Space, spaceFrom, spaceT, projector));
+                if (seedMorph && pe.Morph is { } morphMotion && Anim is { } morphAnim)
+                {
+                    morphAnim.Cancel(node, AnimChannel.PathMorph);   // a fresh 0 -> 1 from the new start pose, never a rebase
+                    morphAnim.SeedValue(node, AnimChannel.PathMorph, 1f, in morphMotion, from: 0f);
+                }
+                if (Anim is { } spaceAnim)
+                {
+                    // A changed space transitions from the presented one (a fresh 0 -> 1); a snapped one stops a running row.
+                    if (seedSpace && pe.SpaceMotion is { } spaceMotion)
+                    {
+                        spaceAnim.Cancel(node, AnimChannel.PathSpace);
+                        spaceAnim.SeedValue(node, AnimChannel.PathSpace, 1f, in spaceMotion, from: 0f, delayMs: pe.SpaceDelayMs);
+                    }
+                    else if (hasShown && shown.SpaceFrom is not null && spaceT == 1f) spaceAnim.Cancel(node, AnimChannel.PathSpace);
+                }
 
                 ref LayoutInput lip = ref _scene.Layout(node);
                 lip.Margin = pe.Margin;

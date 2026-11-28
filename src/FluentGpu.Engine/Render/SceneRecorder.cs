@@ -3064,6 +3064,9 @@ internal sealed partial class SceneRecordingContext
             {
                 if (!maybeSparsePaint || !overlapsRecordClip) break;
                 if (!scene.TryGetPath(node, out var ps) || ps.IsNone) break;
+                // Nothing to paint at opacity 0 (as a zero-alpha fill): no realization, no command — an invisible path (a
+                // take-apart plane mounted ahead of its fade) must not spend tessellation or the frame's path block.
+                if (opacity <= 0f) break;
                 var geometry = ps.Geometry;
                 if (geometry is null) break;   // ps.IsNone already implies this, but narrow explicitly for the nullable analyzer
 
@@ -3080,8 +3083,31 @@ internal sealed partial class SceneRecordingContext
                 // own coordinate space, times the frame's device-pixel scale — the same world.M11 convention the
                 // tier-2 rounded-clip radius above uses, so a sub-quantum DPI/zoom wobble still hits the cache.
                 float scaleQ = MathF.Abs(pathWorld.M11 != 0f ? pathWorld.M11 : 1f) * (scene.DeviceScale > 0f ? scene.DeviceScale : 1f);
+                // PathEl.Morph in flight: draw the scratch posed at the presented progress; a new pose (or another scale)
+                // re-tessellates under the scratch's one key instead of replaying its previous triangles.
+                bool morphRefresh = false;
+                if (ps.Morph is { } morph && ps.MorphT != 1f)
+                    geometry = morph.Present(geometry, ps.MorphT, PathRealizationKey.QuantizeScale(scaleQ), out morphRefresh);
+                // PathEl.Space: the (posed) geometry projected through the presented space, in the same geometry space, so
+                // pathWorld, the view-box fit and the command bounds apply unchanged. An identity space never gets here.
+                if (ps.Projector is { } projector)
+                {
+                    Space3D space = ps.PresentedSpace;
+                    if (!space.IsIdentity)
+                    {
+                        geometry = projector.Present(geometry, in space, PathRealizationKey.QuantizeScale(scaleQ), morphRefresh, out bool projected);
+                        morphRefresh |= projected;
+                    }
+                }
 
-                if (ps.Fill.A > 0f && PathRealizationCache.Shared.TryRealizeFill(geometry, ps.Rule, scaleQ, out var fr))
+                // PathEl.BrushTransitionMs: a colour change in flight presents the cross-fade (Reconciler.SeedPathColorFade).
+                ColorF pathFill = ps.Fill, pathStroke = ps.StrokeColor;
+                if (scene.TryGetBrushAnim(node, out var pathBa) && pathBa.T < 1f)
+                {
+                    if ((pathBa.Channels & BrushAnim.FillBit) != 0) pathFill = ColorF.LerpLinear(pathBa.FillFrom, pathFill, pathBa.T);
+                    if ((pathBa.Channels & BrushAnim.BorderBit) != 0) pathStroke = ColorF.LerpLinear(pathBa.BorderFrom, pathStroke, pathBa.T);
+                }
+                if (pathFill.A > 0f && PathRealizationCache.Shared.TryRealizeFill(geometry, ps.Rule, scaleQ, out var fr, morphRefresh))
                 {
                     // The command's Rect is the realization's own bounds (path space — the space pathWorld maps, a viewbox
                     // fit included) inflated by the ½-device-px AA fringe: the painted extent every cull, slice bound and
@@ -3089,7 +3115,7 @@ internal sealed partial class SceneRecordingContext
                     // straddling the box edge).
                     float fillFringe = 0.5f / scaleQ;
                     var fillRect = new RectF(fr.Bounds.X - fillFringe, fr.Bounds.Y - fillFringe, fr.Bounds.W + 2f * fillFringe, fr.Bounds.H + 2f * fillFringe);
-                    dl.FillPath(fr.Bounds.W > 0f && fr.Bounds.H > 0f ? fillRect : local, ps.Fill, fr, (byte)ps.Rule, pathWorld, opacity, key);
+                    dl.FillPath(fr.Bounds.W > 0f && fr.Bounds.H > 0f ? fillRect : local, pathFill, fr, (byte)ps.Rule, pathWorld, opacity, key);
                     // Union the fill's device bounds — the same shape as the shadow-halo union above, so
                     // damage/off-screen-cull/opacity-extent see the true painted extent.
                     result.Include(pathWorld.TransformBounds(fillRect));
@@ -3098,19 +3124,19 @@ internal sealed partial class SceneRecordingContext
                 // style + scale only) — so a 60 Hz stroke-trim draw-on (the same StrokeTrim channels arc/polyline
                 // already consume) hits the SAME cached tessellation every frame; only the shader's per-frame trim
                 // uniform changes.
-                if (ps.StrokeColor.A > 0f && !ps.Stroke.IsNone)
+                if (pathStroke.A > 0f && !ps.Stroke.IsNone)
                 {
                     float t0 = float.IsNaN(p.StrokeTrimStart) ? ps.TrimStart : p.StrokeTrimStart;
                     float t1 = float.IsNaN(p.StrokeTrimEnd) ? ps.TrimEnd : p.StrokeTrimEnd;
                     t0 = Math.Clamp(t0, 0f, 1f);
                     t1 = Math.Clamp(t1, 0f, 1f);
-                    if (t1 > t0 && PathRealizationCache.Shared.TryRealizeStroke(geometry, ps.Stroke, scaleQ, out var sr))
+                    if (t1 > t0 && PathRealizationCache.Shared.TryRealizeStroke(geometry, ps.Stroke, scaleQ, out var sr, refresh: morphRefresh))
                     {
                         // Rect = the stroke realization's bounds (its width included) + the AA fringe, as for the fill.
                         float strokeFringe = 0.5f / scaleQ;
                         var strokeRect = new RectF(sr.Bounds.X - strokeFringe, sr.Bounds.Y - strokeFringe,
                             sr.Bounds.W + 2f * strokeFringe, sr.Bounds.H + 2f * strokeFringe);
-                        dl.StrokePath(sr.Bounds.W > 0f && sr.Bounds.H > 0f ? strokeRect : local, ps.StrokeColor, sr, t0, t1,
+                        dl.StrokePath(sr.Bounds.W > 0f && sr.Bounds.H > 0f ? strokeRect : local, pathStroke, sr, t0, t1,
                             ps.Stroke.DashOn, ps.Stroke.DashOff, ps.TrimMode, pathWorld, opacity, key | 0x1);
                         result.Include(pathWorld.TransformBounds(strokeRect));
                     }

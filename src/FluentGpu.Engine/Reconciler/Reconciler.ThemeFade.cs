@@ -95,6 +95,26 @@ public sealed partial class TreeReconciler
         if (ThemeFadeArmed && (_scene.Flags(node) & NodeFlags.Parked) != 0) _parkedThemeFades.Add(node);
     }
 
+    /// <summary>PathEl.BrushTransitionMs: a path re-rendered with another fill or stroke colour cross-fades from the colour it
+    /// presents (a fade in flight continues from where it is) to the new one. The path's colours live in its PathSpec, so the
+    /// fade rides the node's BrushAnim as a box's does: FillBit for the fill, BorderBit for the stroke.</summary>
+    private void SeedPathColorFade(NodeHandle node, in PathSpec shown, ColorF fill, ColorF stroke, float ms)
+    {
+        ColorF fillNow = shown.Fill, strokeNow = shown.StrokeColor;
+        if (_scene.TryGetBrushAnim(node, out var prev) && prev.T < 1f)
+        {
+            if ((prev.Channels & BrushAnim.FillBit) != 0) fillNow = ColorF.LerpLinear(prev.FillFrom, shown.Fill, prev.T);
+            if ((prev.Channels & BrushAnim.BorderBit) != 0) strokeNow = ColorF.LerpLinear(prev.BorderFrom, shown.StrokeColor, prev.T);
+        }
+        var ba = new BrushAnim { DurationMs = ms, T = 0f };
+        if (fillNow != fill) { ba.FillFrom = fillNow; ba.Channels |= BrushAnim.FillBit; }
+        if (strokeNow != stroke) { ba.BorderFrom = strokeNow; ba.Channels |= BrushAnim.BorderBit; }
+        if (ba.Channels == 0) return;
+        _scene.SetBrushAnim(node, ba);
+        _scene.Mark(node, NodeFlags.PaintDirty);
+        Anim?.SeedBrushFade(node, ms, 0f);
+    }
+
     /// <summary>A bound colour channel is about to write <paramref name="bit"/>: inside the armed theme window it cross-fades.</summary>
     private void BoundColorFade(BindRef fx, NodeHandle node, byte bit)
     {

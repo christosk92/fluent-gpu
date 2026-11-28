@@ -26,7 +26,17 @@ public static class PathStroker
     {
         public readonly List<PathVertex> Vtx = new(256);
         public readonly List<uint> Idx = new(384);
+        // Per-call arrays, retained and grown (never shrunk) so a re-tessellating PathEl.Morph strokes allocation-free.
+        public float[] ContourLen = new float[8];
+        public Point2[] Normals = new Point2[256];
+        public float[] Cum = new float[256];
         public void Clear() { Vtx.Clear(); Idx.Clear(); }
+    }
+
+    private static T[] Room<T>(ref T[] a, int n)
+    {
+        if (a.Length < n) Array.Resize(ref a, Math.Max(n, a.Length * 2));   // keeps what an accumulating caller already wrote
+        return a;
     }
     private static readonly Scratch s_scratch = new();
 
@@ -60,7 +70,7 @@ public static class PathStroker
         s.Clear();
 
         int nc = starts.Length;
-        var contourLenPx = nc > 0 ? new float[nc] : Array.Empty<float>();
+        var contourLenPx = Room(ref s.ContourLen, nc);
         float wholeTotalPx = 0f;
         for (int c = 0; c < nc; c++)
         {
@@ -120,8 +130,8 @@ public static class PathStroker
         float SAt(float arcPx) => totalForNorm > 1e-6f ? Math.Clamp((baseOffsetPx + arcPx) / totalForNorm, 0f, 1f) : 0f;
 
         int segCount = closed ? n : n - 1;
-        var normals = new Point2[segCount];
-        var cum = new float[n];
+        var normals = Room(ref s.Normals, segCount);
+        var cum = Room(ref s.Cum, n);
         cum[0] = 0f;
         for (int i = 0; i < segCount; i++)
         {

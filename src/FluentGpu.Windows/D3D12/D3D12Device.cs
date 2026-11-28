@@ -1831,6 +1831,13 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             f.TextRepaintPending = true;
             Diag.Count("d3d12", "glyphBankOverflowRepaint");
         }
+        // A path whose geometry outgrew this frame's vertex/index block dropped its draw; the block grows at the next BeginFrame.
+        // Without the owed frame a scene that then goes idle keeps the hole (a drop at the hard cap owes nothing: it would loop).
+        if (_pathPipe!.GrowthPending)
+        {
+            f.TextRepaintPending = true;
+            Diag.Count("d3d12", "pathBlockGrowthRepaint");
+        }
         if (_uploadArena!.RefusedThisFrame)
         {
             f.TextRepaintPending = true;
@@ -2030,6 +2037,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         _polylinePipe!.BeginFrame(slot);
         _gradPipe!.BeginFrame(slot);
         _pathPipe!.BeginFrame(slot);
+        _pathPipe.Presize(PathRealizationCache.Shared.RecordVertexDemand, PathRealizationCache.Shared.RecordIndexDemand);
         _seriesPipe!.BeginFrame(slot);
         _spritePipe!.BeginFrame(slot);
         _imagePipe!.BeginFrame(slot);
@@ -2620,6 +2628,9 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
                 {
                     var c = MemoryMarshal.Read<FillPathCmd>(cmds.Slice(pos));
                     pos += Unsafe.SizeOf<FillPathCmd>();
+                    // An invisible path (opacity 0: a plane mounted ahead of its fade, a band waiting for the take-apart) paints
+                    // nothing: skip it before its geometry spends this frame's path block, which the visible paths after it need.
+                    if (ZeroAlpha(c.Opacity, c.Fill.A)) break;
                     if (Cull(c.Rect.X, c.Rect.Y, c.Rect.W, c.Rect.H, c.Transform.M11, c.Transform.M12,
                              c.Transform.M21, c.Transform.M22, c.Transform.Dx, c.Transform.Dy, RepaintCull.AaHaloDip)) break;
                     CoverPendingText(c.Rect.X, c.Rect.Y, c.Rect.W, c.Rect.H, c.Transform.M11, c.Transform.M12,
@@ -2647,6 +2658,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
                 {
                     var c = MemoryMarshal.Read<StrokePathCmd>(cmds.Slice(pos));
                     pos += Unsafe.SizeOf<StrokePathCmd>();
+                    if (ZeroAlpha(c.Opacity, c.Color.A)) break;   // as FillPath: no block space for what paints nothing
                     if (Cull(c.Rect.X, c.Rect.Y, c.Rect.W, c.Rect.H, c.Transform.M11, c.Transform.M12,
                              c.Transform.M21, c.Transform.M22, c.Transform.Dx, c.Transform.Dy, RepaintCull.AaHaloDip)) break;
                     CoverPendingText(c.Rect.X, c.Rect.Y, c.Rect.W, c.Rect.H, c.Transform.M11, c.Transform.M12,

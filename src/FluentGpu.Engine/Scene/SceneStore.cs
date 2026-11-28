@@ -222,6 +222,7 @@ public sealed partial class SceneStore : ISceneBackend
     // mount-static, written unconditionally each WriteColumns pass (a plain reference set on an existing dictionary
     // key allocates nothing) — most nodes never populate this table.
     private readonly Dictionary<int, Action<int>> _spanClickHandlers = new();
+    private readonly Dictionary<int, string> _automationNames = new();   // sparse BoxEl.AutomationName (a handful per scene)
     private readonly Dictionary<int, (int Start, int End)> _textSelection = new();
     private readonly ColdSlab<ColorF> _selectionHighlight = new();   // GEN-17 (wired)
     private readonly ColdSlab<GlyphWipe> _glyphWipes = new();        // sparse per-node glyph wipe (general text-reveal; lyrics karaoke)
@@ -568,6 +569,7 @@ public sealed partial class SceneStore : ISceneBackend
         if (_scrollEffectEngaged.Count != 0) _scrollEffectEngaged.Remove(idx);
         if (_scrollScopes.Count != 0) _scrollScopes.Remove(idx);
         if (_debugKeys is { Count: > 0 } dk) dk.Remove(idx);   // a reused slot must not inherit a freed node's key (evidence names)
+        if (_automationNames.Count != 0) _automationNames.Remove(idx);
         if ((flags & NodeFlags.InteractionAnim) != 0) _interact.Remove(idx);
         if ((flags & NodeFlags.SparsePaint) != 0)
         {
@@ -1340,6 +1342,18 @@ public sealed partial class SceneStore : ISceneBackend
 
     public bool TryGetSpanClickHandler(NodeHandle h, out Action<int> handler)
         => _spanClickHandlers.TryGetValue((int)h.Raw.Index, out handler!);
+
+    /// <summary>Attach (or clear, when null) a box's <c>BoxEl.AutomationName</c>. Free when no box in the scene has one.</summary>
+    public void SetAutomationName(NodeHandle h, string? name)
+    {
+        int idx = (int)h.Raw.Index;
+        if (name is null) { if (_automationNames.Count != 0) _automationNames.Remove(idx); }
+        else _automationNames[idx] = name;
+    }
+
+    /// <summary>The box's authored accessible name (<c>BoxEl.AutomationName</c>), if it has one.</summary>
+    public bool TryGetAutomationName(NodeHandle h, out string name)
+        => _automationNames.TryGetValue((int)h.Raw.Index, out name!);
 
     /// <summary>Attach (or clear, when null) a node's <see cref="GlyphWipe"/> — the sparse carrier for a glyph-run wipe
     /// (the lyrics karaoke). Read by the recorder's Text case → emits <c>DrawGlyphRunGradient</c>. Only wiped nodes pay.</summary>
@@ -2326,6 +2340,30 @@ public sealed partial class SceneStore : ISceneBackend
         MarkRecordDirty(idx);
     }
     public bool TryGetPath(NodeHandle h, out PathSpec ps) => _paths.TryGet((int)h.Raw.Index, out ps);
+
+    /// <summary>The <c>AnimChannel.PathSpace</c> side table: move a running <c>PathEl.Space</c> transition to progress
+    /// <paramref name="t"/>. Exactly 1 lands it (the start is dropped; a landed identity space drops the projection
+    /// scratch too).</summary>
+    public void SetPathSpaceT(NodeHandle h, float t)
+    {
+        int idx = (int)h.Raw.Index;
+        if (!_paths.TryGet(idx, out var ps) || ps.SpaceFrom is null || ps.SpaceT == t) return;
+        _paths.GetOrAdd(idx) = t != 1f ? ps with { SpaceT = t }
+            : ps with { SpaceFrom = null, SpaceT = 1f, Projector = ps.Space is { IsIdentity: false } ? ps.Projector : null };
+        _flags[idx] |= NodeFlags.PaintDirty;
+        MarkRecordDirty(idx);
+    }
+    /// <summary>The <c>AnimChannel.PathMorph</c> side table: move a running <c>PathEl.Morph</c> to progress
+    /// <paramref name="t"/>. Exactly 1 lands it (the state is dropped; the recorder draws the target's cached realization
+    /// again). A node with no morph has nothing to move.</summary>
+    public void SetPathMorphT(NodeHandle h, float t)
+    {
+        int idx = (int)h.Raw.Index;
+        if (!_paths.TryGet(idx, out var ps) || ps.Morph is null || ps.MorphT == t) return;
+        _paths.GetOrAdd(idx) = t == 1f ? ps with { Morph = null, MorphT = 1f } : ps with { MorphT = t };
+        _flags[idx] |= NodeFlags.PaintDirty;
+        MarkRecordDirty(idx);
+    }
     public void ClearPath(NodeHandle h) { int idx = (int)h.Raw.Index; if (!_paths.Contains(idx)) return; _paths.Remove(idx); MarkRecordDirty(idx); }
 
     public void SetSeries(NodeHandle h, in SeriesSpec spec)

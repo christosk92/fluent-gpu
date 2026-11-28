@@ -427,6 +427,11 @@ public sealed record BoxEl : Element
     public Edges4 HitSlop { get => (_cInput ?? BoxColdInput.Default).HitSlop; init { if (!EqualityComparer<Edges4>.Default.Equals((_cInput ?? BoxColdInput.Default).HitSlop, value)) CInput.HitSlop = value; } }
     /// <summary>Semantic control role (set by the control factories; a button IS a BoxEl). Surfaced to a11y/devtools/tests.</summary>
     public AutomationRole Role { get; init; }
+    /// <summary>The name assistive technology and tooling announce for this box (WinUI <c>AutomationProperties.Name</c>): what a
+    /// control with no text of its own is called (a drag handle, a glyph button), with no wrapper and no effect on layout,
+    /// paint or hit-testing. Read back through <c>SceneStore.TryGetAutomationName</c>. Null = none (a name is then derived
+    /// from the box's text, as before).</summary>
+    public string? AutomationName { get => (_cInput ?? BoxColdInput.Default).AutomationName; init { if (!string.Equals((_cInput ?? BoxColdInput.Default).AutomationName, value, StringComparison.Ordinal)) CInput.AutomationName = value; } }
 
     // Composited (animate without relayout): transform (offset/scale/rotate about the transform origin) + opacity, applied to this node + subtree.
     public float OffsetX { get => (_cMotion ?? BoxColdMotion.Default).OffsetX; init { if (!EqualityComparer<float>.Default.Equals((_cMotion ?? BoxColdMotion.Default).OffsetX, value)) CMotion.OffsetX = value; } }
@@ -806,6 +811,37 @@ public sealed record PathEl : Element
     /// affects the <c>HitAny</c> lane (drag-drop targeting, scroll-target and gesture resolution). Wrap the path in a
     /// <see cref="BoxEl"/> if you need an actual click handler.</para></summary>
     public bool HitTestGeometry { get; init; }
+
+    /// <summary>Morph the geometry instead of snapping it. When a re-render hands this path a <see cref="Geometry"/>
+    /// with the SAME verb stream as the one it shows (the same verbs, so the same point count), every point travels from
+    /// where it is on screen to its new place over this motion (eased or spring; the token's reduced-motion policy
+    /// snaps to the end). A change mid-flight restarts from the presented pose, so nothing jumps. A different verb
+    /// stream, or null (the default), snaps. Fill, stroke, dashes and trims all draw the posed geometry; hit-testing and
+    /// layout read the target. Each moving frame re-tessellates the path (allocation-free), so keep morphing paths to a
+    /// few hundred points. Build paths that should morph into each other with one verb layout, e.g. a polyline of N
+    /// points or an area of N columns.</summary>
+    public FluentGpu.Animation.MotionTokenDef? Morph { get; init; }
+
+    /// <summary>Draw this path in a 3D scene through a perspective camera (<see cref="Space3D"/>: CSS
+    /// <c>perspective</c> + <c>rotateX rotateY scale</c> on the scene + <c>translateZ</c> on the plane). Null, or an
+    /// identity space, draws exactly as without one. Fill, stroke and dashes draw the projected geometry (a stroke keeps
+    /// its screen width: it is not foreshortened); a projected path takes no input. Several paths that share one
+    /// camera (the same <see cref="Space3D.Perspective"/> and origin) form one scene: give each plane its own
+    /// <see cref="Space3D.TranslateZ"/> and order the siblings back to front (<see cref="Space3D.ToScene"/>'s Z).
+    /// The path's box must cover what it projects to, or a cull can drop it.</summary>
+    public Space3D? Space { get; init; }
+
+    /// <summary>Animate a change of <see cref="Space"/> (every field interpolates on this motion, from the presented
+    /// space); null snaps. The token's reduced-motion policy snaps to the end.</summary>
+    public FluentGpu.Animation.MotionTokenDef? SpaceMotion { get; init; }
+
+    /// <summary>Delay before a <see cref="SpaceMotion"/> transition starts (a stagger across planes), in ms.</summary>
+    public float SpaceDelayMs { get; init; }
+
+    /// <summary>Cross-fade a changed <see cref="Fill"/> or <see cref="StrokeColor"/> over this many ms (linear, from the
+    /// presented colour, as <see cref="BoxEl.BrushTransitionMs"/> does for a box) instead of snapping; NaN (the default)
+    /// snaps. A geometry change on the same re-render morphs on its own clock (<see cref="Morph"/>).</summary>
+    public float BrushTransitionMs { get; init; } = float.NaN;
 
     /// <summary>Called once when this path is realized into the scene, with its node handle (mirrors
     /// <see cref="BoxEl.OnRealized"/>) — the ONLY way to obtain the <c>NodeHandle</c> a caller needs to drive this
