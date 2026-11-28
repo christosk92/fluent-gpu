@@ -73,6 +73,8 @@ sealed class ShotScene : Component
         "path-morph" => CenterShot(Embed.Comp(() => new PathMorphShot())),
         // PathEl.Space (LessonMotionShots.cs): the Mix lesson's take-apart; --offscreen --beat 10,130 --at ... mid-flight.
         "take-apart" => CenterShot(Embed.Comp(() => new TakeApartShot())),
+        // Path-drop regression scene (LessonMotionShots.cs): 24 sibling wedges + opacity-0 Space planes beside a morph.
+        "path-crowd" => CenterShot(Embed.Comp(() => new PathCrowdShot())),
         // Edge-fade subsystem: alpha feather (+ optional blur) following the rounded corners (the curve).
         "edgefade" => new BoxEl
         {

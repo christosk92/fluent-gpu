@@ -3064,6 +3064,9 @@ internal sealed partial class SceneRecordingContext
             {
                 if (!maybeSparsePaint || !overlapsRecordClip) break;
                 if (!scene.TryGetPath(node, out var ps) || ps.IsNone) break;
+                // Nothing to paint at opacity 0 (as a zero-alpha fill): no realization, no command — an invisible path (a
+                // take-apart plane mounted ahead of its fade) must not spend tessellation or the frame's path block.
+                if (opacity <= 0f) break;
                 var geometry = ps.Geometry;
                 if (geometry is null) break;   // ps.IsNone already implies this, but narrow explicitly for the nullable analyzer
 

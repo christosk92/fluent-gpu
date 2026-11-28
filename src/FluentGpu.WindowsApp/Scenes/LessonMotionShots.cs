@@ -180,3 +180,115 @@ sealed class TakeApartShot : Component
         return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
     }
 }
+
+/// <summary>
+/// <c>--shot path-crowd</c>: the two scenes the Mix lesson lost paths in. Left, a 24-wedge wheel (one PathEl per wedge).
+/// Right, a morphing waveform with two <see cref="PathEl.Space"/> planes beside it at opacity 0 (mounted, not shown).
+/// Each <see cref="OffscreenShot.Beat"/> morphs the waveform and turns the wheel's highlight; every wedge and the waveform
+/// must draw on every frame.
+/// </summary>
+sealed class PathCrowdShot : Component
+{
+    const float R = 150f, Ring = 46f;
+
+    public override Element Render()
+    {
+        int beat = OffscreenShot.Beat.Value;
+        var wedges = new Element[24];
+        for (int i = 0; i < 24; i++)
+        {
+            bool lit = i == (beat * 5) % 24;
+            float hue = i / 24f;
+            wedges[i] = new PathEl
+            {
+                // most wedges share one fill and stroke (the lesson's wheel: a neutral well, three keys in colour)
+                Width = 2 * R, Height = 2 * R, Geometry = Wedge(i),
+                Fill = lit ? ColorF.FromRgba(255, 255, 255) : i % 8 == 0 ? ColorF.FromRgba((byte)(120 + 120 * MathF.Sin(6.28f * hue)), 160, 200) : ColorF.FromRgba(0x3a, 0x38, 0x40),
+                StrokeColor = ColorF.FromRgba(0x20, 0x20, 0x24), Stroke = new StrokeStyle(1.5f),
+            };
+        }
+        var morph = MotionTokenDef.Eased(500f, Easing.FluentDecelerate);
+        var space = new Space3D { RotateY = -40f, TranslateZ = 80f, Perspective = 1200f, OriginX = 180f, OriginY = 90f };
+        return new BoxEl
+        {
+            Direction = 0, Gap = 40f, AlignItems = FlexAlign.Center,
+            Children =
+            [
+                new BoxEl { Width = 2 * R, Height = 2 * R, ZStack = true, Children = wedges },
+                new BoxEl
+                {
+                    Width = 360f, Height = 180f, ZStack = true,
+                    Children =
+                    [
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Band(beat + 7), Fill = ColorF.FromRgba(0xf0, 0xa9, 0x3b), Space = space, Opacity = 0f },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Band(beat + 9), Fill = ColorF.FromRgba(0xe4, 0x5b, 0x7a), Space = space with { TranslateZ = -60f }, Opacity = 0f },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Band(beat), Fill = ColorF.FromRgba(0x2f, 0xc6, 0xdd), Morph = morph },
+                        // the lesson's finished mix: bar waveforms, 150 rectangles in one path each, six layers, morphing
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 0), Fill = ColorF.FromRgba(0x8e, 0x7c, 0xf0), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 1), Fill = ColorF.FromRgba(0xf0, 0xa9, 0x3b, 0xb0), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 2), Fill = ColorF.FromRgba(0x4c, 0xc2, 0x7e, 0x90), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 3), Fill = ColorF.FromRgba(0xe4, 0x5b, 0x7a, 0x70), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 4), Fill = ColorF.FromRgba(0x5a, 0x9b, 0xf0, 0x60), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Bars(beat, 5), Fill = ColorF.FromRgba(255, 255, 255, 0x40), Morph = morph },
+                        new PathEl { Width = 360f, Height = 180f, Geometry = Band(beat + 3), StrokeColor = ColorF.FromRgba(255, 255, 255), Stroke = new StrokeStyle(2f), Morph = morph },
+                    ],
+                },
+            ],
+        };
+    }
+
+    static PathData Wedge(int i)
+    {
+        float a0 = i / 24f * MathF.Tau + 0.01f, a1 = (i + 1) / 24f * MathF.Tau - 0.01f;
+        var b = new PathBuilder();
+        const int Steps = 6;
+        for (int s = 0; s <= Steps; s++)
+        {
+            float a = a0 + (a1 - a0) * s / Steps;
+            float x = R + R * MathF.Cos(a), y = R + R * MathF.Sin(a);
+            if (s == 0) b.MoveTo(x, y); else b.LineTo(x, y);
+        }
+        for (int s = Steps; s >= 0; s--)
+        {
+            float a = a0 + (a1 - a0) * s / Steps;
+            b.LineTo(R + (R - Ring) * MathF.Cos(a), R + (R - Ring) * MathF.Sin(a));
+        }
+        b.Close();
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+
+    // 150 mirrored bars (a rectangle subpath each): the shape that turned a joint sweep into bands x bars trapezoids.
+    static PathData Bars(int k, int layer)
+    {
+        var b = new PathBuilder();
+        const int N = 150;
+        const float W = 360f / N;
+        for (int i = 0; i < N; i++)
+        {
+            float u = i / (float)(N - 1);
+            float h = 8f + 70f * MathF.Abs(MathF.Sin(u * (9f + k + layer) + 1.7f * layer)) * (0.4f + 0.6f * MathF.Abs(MathF.Sin(i * 1.37f + k)));
+            float x = i * W + 0.5f;
+            b.MoveTo(x, 90f - h); b.LineTo(x + W - 1f, 90f - h); b.LineTo(x + W - 1f, 90f + h); b.LineTo(x, 90f + h); b.Close();
+        }
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+
+    static PathData Band(int k)
+    {
+        var b = new PathBuilder();
+        const int N = 110;
+        for (int i = 0; i < N; i++)
+        {
+            float u = i / (float)(N - 1);
+            float y = 90f - 70f * (0.3f + 0.6f * MathF.Abs(MathF.Sin(u * (7f + k) + k)));
+            if (i == 0) b.MoveTo(u * 360f, y); else b.LineTo(u * 360f, y);
+        }
+        for (int i = N - 1; i >= 0; i--)
+        {
+            float u = i / (float)(N - 1);
+            b.LineTo(u * 360f, 90f + 70f * (0.3f + 0.6f * MathF.Abs(MathF.Cos(u * (5f + k)))));
+        }
+        b.Close();
+        return b.Finish(PathContentEpoch.Mint(), FillRule.NonZero);
+    }
+}

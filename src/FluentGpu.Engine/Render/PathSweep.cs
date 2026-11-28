@@ -70,6 +70,11 @@ public static class PathSweep
         // EmitBand's midpoint order (keys sorted together with the active indices they belong to).
         public double[] BandKeys = new double[64];
         public int[] BandOrder = new int[64];
+        // The input with X and Y swapped, when the sweep runs along X (see Tessellate).
+        public Point2[] Transposed = new Point2[256];
+        // Per-contour bounds and their order by left edge (ContoursDisjoint).
+        public float[] CMinX = new float[16], CMaxX = new float[16], CMinY = new float[16], CMaxY = new float[16];
+        public int[] COrder = new int[16];
         public void Clear() { Vtx.Clear(); Idx.Clear(); Edges.Clear(); Ys.Clear(); Active.Clear(); TrapDedup.Clear(); ExtremaCount = 0; }
     }
 
@@ -107,11 +112,26 @@ public static class PathSweep
         for (int i = 0; i < points.Length; i++)
         {
             var p = points[i];
-            s.Vtx.Add(new PathVertex { X = p.X, Y = p.Y, Cov = 1f, S = 0f });
             if (p.X < minX) minX = p.X; if (p.X > maxX) maxX = p.X;
             if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
         }
         bounds = points.Length > 0 ? RectF.FromLTRB(minX, minY, maxX, maxY) : default;
+
+        // The sweep cuts the shape into bands at every vertex Y, and a band holds every edge crossing it: a comb (a bar
+        // waveform: hundreds of teeth over one baseline) is one band per tooth tip with hundreds of edges in each, tens of
+        // thousands of vertices, while the same comb swept along X is one trapezoid per column. Sweep along the axis with
+        // fewer turning points (contour vertices whose neighbours both lie on one side), by running the whole tessellation
+        // on the transposed points and swapping the result back (a reflection: the fill, the fringe's outward side and the
+        // coverage are all preserved; the path PSO culls nothing, so the flipped winding is immaterial).
+        bool transpose = TurningPoints(points, starts, counts, alongY: true) > TurningPoints(points, starts, counts, alongY: false);
+        if (transpose)
+        {
+            Point2[] t = Room(ref s.Transposed, points.Length);
+            for (int i = 0; i < points.Length; i++) t[i] = new Point2(points[i].Y, points[i].X);
+            points = t.AsSpan(0, points.Length);
+        }
+        for (int i = 0; i < points.Length; i++)
+            s.Vtx.Add(new PathVertex { X = points[i].X, Y = points[i].Y, Cov = 1f, S = 0f });
 
         // The fast path only applies to a LONE convex contour: multi-contour winding (a donut, a letter with a hole)
         // requires every contour's edges in ONE joint sweep, or an independent per-contour triangulation would fill
@@ -128,14 +148,83 @@ public static class PathSweep
         }
         else if (starts.Length > 1)
         {
-            SweepTriangulateAll(s, points, starts, counts, rule, deviceScale);
+            // Contours whose boxes do not overlap cannot share a pixel, so no winding crosses between them: each one is
+            // triangulated on its own (a bar waveform of 150 rectangles is 300 triangles, not the joint sweep's
+            // bands x bars trapezoids, ~12k vertices). Any overlap keeps the joint sweep (a donut, a glyph's hole).
+            if (ContoursDisjoint(s, points, starts, counts))
+            {
+                for (int c = 0; c < starts.Length; c++)
+                {
+                    int off = starts[c], n = counts[c];
+                    if (n < 3) continue;
+                    if (IsConvex(points, off, n)) FanTriangulate(s, off, n);
+                    else SweepTriangulate(s, points, off, n, rule, deviceScale);
+                }
+            }
+            else SweepTriangulateAll(s, points, starts, counts, rule, deviceScale);
         }
 
         fillIdxCount = s.Idx.Count;
         AddFringe(s, points, starts, counts, deviceScale);
 
+        if (transpose)
+            foreach (ref PathVertex v in CollectionsMarshal.AsSpan(s.Vtx)) (v.X, v.Y) = (v.Y, v.X);
         vtx = CollectionsMarshal.AsSpan(s.Vtx);
         idx = CollectionsMarshal.AsSpan(s.Idx);
+    }
+
+    /// <summary>True when no two contours' bounding boxes overlap (touching edges do not count): sorted by left edge, each
+    /// box is tested only against the boxes that start before it ends. O(m log m) for side-by-side contours (bars).</summary>
+    private static bool ContoursDisjoint(Scratch s, ReadOnlySpan<Point2> pts, ReadOnlySpan<int> starts, ReadOnlySpan<int> counts)
+    {
+        int m = starts.Length;
+        float[] x0 = Room(ref s.CMinX, m), x1 = Room(ref s.CMaxX, m), y0 = Room(ref s.CMinY, m), y1 = Room(ref s.CMaxY, m);
+        int[] order = Room(ref s.COrder, m);
+        double[] keys = Room(ref s.BandKeys, m);
+        for (int c = 0; c < m; c++)
+        {
+            float a = float.MaxValue, b = float.MinValue, t = float.MaxValue, u = float.MinValue;
+            for (int i = starts[c], e = starts[c] + counts[c]; i < e; i++)
+            {
+                Point2 p = pts[i];
+                if (p.X < a) a = p.X; if (p.X > b) b = p.X;
+                if (p.Y < t) t = p.Y; if (p.Y > u) u = p.Y;
+            }
+            x0[c] = a; x1[c] = b; y0[c] = t; y1[c] = u;
+            order[c] = c; keys[c] = a;
+        }
+        keys.AsSpan(0, m).Sort(order.AsSpan(0, m));
+        for (int i = 0; i < m; i++)
+        {
+            int ci = order[i];
+            for (int j = i + 1; j < m && x0[order[j]] < x1[ci]; j++)
+            {
+                int cj = order[j];
+                if (y0[cj] < y1[ci] && y0[ci] < y1[cj]) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Contour vertices that are a local minimum or maximum along Y (<paramref name="alongY"/>) or X: where the
+    /// sweep along that axis opens or closes a band run. The extremum test the sweep's own registry uses.</summary>
+    private static int TurningPoints(ReadOnlySpan<Point2> pts, ReadOnlySpan<int> starts, ReadOnlySpan<int> counts, bool alongY)
+    {
+        int turns = 0;
+        for (int c = 0; c < starts.Length; c++)
+        {
+            int off = starts[c], n = counts[c];
+            if (n < 3) continue;
+            for (int i = 0; i < n; i++)
+            {
+                Point2 pp = pts[off + (i - 1 + n) % n], pc = pts[off + i], pn = pts[off + (i + 1) % n];
+                float prev = alongY ? pp.Y : pp.X, cur = alongY ? pc.Y : pc.X, next = alongY ? pn.Y : pn.X;
+                bool isMin = cur <= prev && cur <= next && (cur < prev || cur < next);
+                bool isMax = cur >= prev && cur >= next && (cur > prev || cur > next);
+                if (isMin || isMax) turns++;
+            }
+        }
+        return turns;
     }
 
     // ── fast path ─────────────────────────────────────────────────────────────
