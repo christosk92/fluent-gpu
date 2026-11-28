@@ -222,6 +222,7 @@ public sealed partial class SceneStore : ISceneBackend
     // mount-static, written unconditionally each WriteColumns pass (a plain reference set on an existing dictionary
     // key allocates nothing) — most nodes never populate this table.
     private readonly Dictionary<int, Action<int>> _spanClickHandlers = new();
+    private readonly Dictionary<int, string> _automationNames = new();   // sparse BoxEl.AutomationName (a handful per scene)
     private readonly Dictionary<int, (int Start, int End)> _textSelection = new();
     private readonly ColdSlab<ColorF> _selectionHighlight = new();   // GEN-17 (wired)
     private readonly ColdSlab<GlyphWipe> _glyphWipes = new();        // sparse per-node glyph wipe (general text-reveal; lyrics karaoke)
@@ -568,6 +569,7 @@ public sealed partial class SceneStore : ISceneBackend
         if (_scrollEffectEngaged.Count != 0) _scrollEffectEngaged.Remove(idx);
         if (_scrollScopes.Count != 0) _scrollScopes.Remove(idx);
         if (_debugKeys is { Count: > 0 } dk) dk.Remove(idx);   // a reused slot must not inherit a freed node's key (evidence names)
+        if (_automationNames.Count != 0) _automationNames.Remove(idx);
         if ((flags & NodeFlags.InteractionAnim) != 0) _interact.Remove(idx);
         if ((flags & NodeFlags.SparsePaint) != 0)
         {
@@ -1340,6 +1342,18 @@ public sealed partial class SceneStore : ISceneBackend
 
     public bool TryGetSpanClickHandler(NodeHandle h, out Action<int> handler)
         => _spanClickHandlers.TryGetValue((int)h.Raw.Index, out handler!);
+
+    /// <summary>Attach (or clear, when null) a box's <c>BoxEl.AutomationName</c>. Free when no box in the scene has one.</summary>
+    public void SetAutomationName(NodeHandle h, string? name)
+    {
+        int idx = (int)h.Raw.Index;
+        if (name is null) { if (_automationNames.Count != 0) _automationNames.Remove(idx); }
+        else _automationNames[idx] = name;
+    }
+
+    /// <summary>The box's authored accessible name (<c>BoxEl.AutomationName</c>), if it has one.</summary>
+    public bool TryGetAutomationName(NodeHandle h, out string name)
+        => _automationNames.TryGetValue((int)h.Raw.Index, out name!);
 
     /// <summary>Attach (or clear, when null) a node's <see cref="GlyphWipe"/> — the sparse carrier for a glyph-run wipe
     /// (the lyrics karaoke). Read by the recorder's Text case → emits <c>DrawGlyphRunGradient</c>. Only wiped nodes pay.</summary>

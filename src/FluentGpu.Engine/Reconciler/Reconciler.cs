@@ -6260,6 +6260,7 @@ public sealed partial class TreeReconciler
 
                 ref InteractionInfo ii = ref _scene.Interaction(node);
                 ii.Role = b.Role;
+                _scene.SetAutomationName(node, b.AutomationName);
                 // ClickRequestsContext (input-a11y §6.5.1) IMPLIES ClickBit — the node hit-tests / presses / hovers /
                 // focuses exactly like an OnClick target — but the click-handler column stays NULL: the bit-16
                 // discriminator redirects an activation into the context-request funnel (RequestContextFrom) instead of

@@ -427,6 +427,11 @@ public sealed record BoxEl : Element
     public Edges4 HitSlop { get => (_cInput ?? BoxColdInput.Default).HitSlop; init { if (!EqualityComparer<Edges4>.Default.Equals((_cInput ?? BoxColdInput.Default).HitSlop, value)) CInput.HitSlop = value; } }
     /// <summary>Semantic control role (set by the control factories; a button IS a BoxEl). Surfaced to a11y/devtools/tests.</summary>
     public AutomationRole Role { get; init; }
+    /// <summary>The name assistive technology and tooling announce for this box (WinUI <c>AutomationProperties.Name</c>): what a
+    /// control with no text of its own is called (a drag handle, a glyph button), with no wrapper and no effect on layout,
+    /// paint or hit-testing. Read back through <c>SceneStore.TryGetAutomationName</c>. Null = none (a name is then derived
+    /// from the box's text, as before).</summary>
+    public string? AutomationName { get => (_cInput ?? BoxColdInput.Default).AutomationName; init { if (!string.Equals((_cInput ?? BoxColdInput.Default).AutomationName, value, StringComparison.Ordinal)) CInput.AutomationName = value; } }
 
     // Composited (animate without relayout): transform (offset/scale/rotate about the transform origin) + opacity, applied to this node + subtree.
     public float OffsetX { get => (_cMotion ?? BoxColdMotion.Default).OffsetX; init { if (!EqualityComparer<float>.Default.Equals((_cMotion ?? BoxColdMotion.Default).OffsetX, value)) CMotion.OffsetX = value; } }
