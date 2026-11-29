@@ -58,6 +58,11 @@ public static class EditableLabel
     public const float BleedX = 8f, BleedY = 4f, CompactTarget = 40f;
     const float PencilGap = 6f, PencilMin = 12f, PencilScale = 0.4f;
 
+    /// <summary>The width a renamable line's label gives up beside its words in a column: the pencil's slot after it at <paramref name="size"/> and the plate's
+    /// bleed both sides (the read plate is measured at the column's width and its bleed is padding inside that, so its words wrap this much narrower than the
+    /// column). A layout that must know where the label wraps before it lays out (<c>FluentGpu.Hooks.TextProbe</c>) measures at the column less this.</summary>
+    public static float WrapInset(float size) => 2f * BleedX + PencilGap + MathF.Max(PencilMin, size * PencilScale);
+
     static readonly Signal<string?> s_editing = new(null);
 
     /// <summary>Start editing the self-driven label keyed <paramref name="key"/>. UI thread.</summary>
