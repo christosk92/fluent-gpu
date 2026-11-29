@@ -87,6 +87,9 @@ public sealed class ColorPicker : Component
     /// user edit AFTER the <see cref="Color"/> signal is written; a programmatic signal write does not echo it.</summary>
     public Action<ColorF>? OnChange;
 
+    /// <summary>Publish complete hex values and valid RGB channels as the user types.</summary>
+    public bool LiveChannelEdits;
+
     public static Element Create(Signal<ColorF> color, bool alphaEnabled = false, float spectrumW = 256f, float spectrumH = 256f, Style? style = null, Action<ColorF>? onChange = null, TemplateParts? parts = null)
         => Embed.Comp(() => new ColorPicker { Color = color, AlphaEnabled = alphaEnabled, SpectrumW = spectrumW, SpectrumH = spectrumH, StyleArg = style, OnChange = onChange, Parts = parts });
 
@@ -131,7 +134,7 @@ public sealed class ColorPicker : Component
         }, DepKey.From(color.R, color.G, color.B, color.A));
 
         int Cur(float c) => (int)MathF.Round(c * 255f);
-        void SetRgb(int r, int g, int b) => SetColor(ColorF.FromRgba((byte)Math.Clamp(r, 0, 255), (byte)Math.Clamp(g, 0, 255), (byte)Math.Clamp(b, 0, 255), (byte)Cur(A)));
+        void SetRgb(int r, int g, int b) => SetColor(ColorF.FromRgba((byte)Math.Clamp(r, 0, 255), (byte)Math.Clamp(g, 0, 255), (byte)Math.Clamp(b, 0, 255), (byte)Cur(alpha.Peek())));
 
         // ── SV spectrum (white→hue ⊗ transparent→black) with a draggable 2-D thumb ──
         float thumbR = st.SpectrumThumbRadius;
@@ -232,7 +235,20 @@ public sealed class ColorPicker : Component
             Children =
             [
                 new TextEl(label) { Size = 12f, Color = Tok.TextSecondary },
-                Embed.Comp(() => new EditableText { Text = text, Width = w, Height = 32f, FontSize = 14f, Sanitize = sanitize, OnCommit = commit }),
+                Embed.Comp(() =>
+                {
+                    var field = new EditableText { Text = text, Width = w, Height = 32f, FontSize = 14f, Sanitize = sanitize, OnCommit = commit };
+                    if (LiveChannelEdits)
+                    {
+                        field.CommitOnLostFocus = true;
+                        field.OnTextChanged = value =>
+                        {
+                            if (field.LastChangeReason != TextChangeReason.UserInput) return;
+                            if (label == "Hex" ? value.Length == 6 : byte.TryParse(value, out _)) commit(value);
+                        };
+                    }
+                    return field;
+                }),
             ],
         };
         static string DigitsMax3(string s)
@@ -261,9 +277,9 @@ public sealed class ColorPicker : Component
             [
                 swatch,
                 Field("Hex", hexText, HexMax6, s => { if (ColorF.TryParseHex(s, out var c)) SetColor(c); }, 88f),
-                Field("R", rText, DigitsMax3, s => SetRgb(ParseInt(s), Cur(color.G), Cur(color.B)), 64f),
-                Field("G", gText, DigitsMax3, s => SetRgb(Cur(color.R), ParseInt(s), Cur(color.B)), 64f),
-                Field("B", bText, DigitsMax3, s => SetRgb(Cur(color.R), Cur(color.G), ParseInt(s)), 64f),
+                Field("R", rText, DigitsMax3, s => SetRgb(ParseInt(s), Cur(Color.Peek().G), Cur(Color.Peek().B)), 64f),
+                Field("G", gText, DigitsMax3, s => SetRgb(Cur(Color.Peek().R), ParseInt(s), Cur(Color.Peek().B)), 64f),
+                Field("B", bText, DigitsMax3, s => SetRgb(Cur(Color.Peek().R), Cur(Color.Peek().G), ParseInt(s)), 64f),
             ],
         };
         rows.Add(channels);
