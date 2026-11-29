@@ -6914,10 +6914,7 @@ public sealed partial class TreeReconciler
                 var famId = _strings.Intern(t.FontFamily);
                 if (li.TextStyle.FontFamily != famId) { _strings.AddRef(famId); _strings.Release(li.TextStyle.FontFamily); }
                 TextStyle prevStyle = li.TextStyle;
-                li.TextStyle = new TextStyle(famId, t.Size, t.ResolvedWeight, t.Wrap, t.Trim, t.MaxLines,
-                    t.CharSpacing, t.LineHeight, t.LineStacking, t.LineBounds,
-                    MinSizeDip: float.IsNaN(t.MinSize) ? 0f : t.MinSize, Case: t.Case,
-                    Align: t.TextAlign, Features: t.FontFeatures, Fit: t.FitMode);
+                li.TextStyle = TextProbe.StyleOf(t, famId);
                 TextFitContract.Check(in prevStyle, in li.TextStyle, t.Text.IsBound ? "(bound)" : t.Text.Value);
                 if (textWritten || prevStyle != li.TextStyle) NoteTextWrite(node);   // the shaping workers start on it now
                 li.Margin = t.Margin;

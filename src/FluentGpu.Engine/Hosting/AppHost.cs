@@ -5725,6 +5725,7 @@ public sealed partial class AppHost : IDisposable
         app.SystemColorsChanged += _onSystemColorsChanged;
         _inputHooks.TextInput = window.TextInput;
         _inputHooks.Fonts = fonts;
+        _inputHooks.Strings = _strings;
         _inputHooks.CaretFocus = (n, blinkMs) => _caretBlinker.Focus(n, blinkMs);
         _inputHooks.CaretBlur = _caretBlinker.Blur;
         _inputHooks.CaretReset = _caretBlinker.ResetBlink;

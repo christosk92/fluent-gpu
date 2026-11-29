@@ -507,6 +507,9 @@ public sealed class InputHooks
     /// <summary>The host's text seam — the SAME layout pipeline the renderer measures with, so editor hit-test/caret
     /// queries agree with drawn glyph positions exactly.</summary>
     public IFontSystem? Fonts;
+    /// <summary>The host's string table: the one <see cref="Fonts"/> resolves a <see cref="TextStyle"/>'s ids against (another table names different
+    /// strings by the same ids). Components reach it through <see cref="TextProbe"/>, which interns only a font family.</summary>
+    public StringTable? Strings;
 
     /// <summary>Launch a URI in the OS default handler (<c>IPlatformApp.OpenUri</c>) — HyperlinkButton's WinUI
     /// NavigateUri step (Click first, then launch — HyperLinkButton_Partial.cpp:149-177). Host-wired in the AppHost
