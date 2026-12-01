@@ -45,10 +45,8 @@ public enum ImageAtlasExperiment : byte
 /// <item><c>no-guards</c> — the default-on DEBUG guards (BindContract, BackwardsWriteGuard, one-surface-per-player)
 /// off, for a measurement that must not pay their per-write scans. <c>guards-throw</c> — every guard throws.</item>
 /// <item><c>device-lost=N</c> — inject a device loss at frame N (the recovery path's test arm).</item>
-/// <item><c>dxgi-lost=N</c> — once the main window has submitted N frames, the next swap chain buffer reallocation (resize the
-/// window, or a popup) reports DXGI_ERROR_DEVICE_REMOVED while the D3D12 device stays healthy: the loss only DXGI reports (the
-/// adapter that drives the display replaced under a live render device), which <c>device-lost</c>'s real removal never produces.
-/// One shot (the recovery path's second test arm).</item>
+/// <item><c>dxgi-lost=N</c> (Debug only) — once the main window has submitted N frames, the next swap chain buffer
+/// reallocation reports DXGI_ERROR_DEVICE_REMOVED while the D3D12 device stays healthy. One shot.</item>
 /// <item><c>opaque</c> — an opaque HWND swapchain instead of the DWM Mica composition (A/B arm).</item>
 /// <item><c>no-precise-wait</c> — the frame wait falls back from the high-resolution waitable timer.</item>
 /// <item><c>no-vsync</c> — present at sync-interval 0 (diagnose present cap vs frame cost).</item>
@@ -180,10 +178,12 @@ public static class EngineSwitches
     public static bool MorphLog;
     /// <summary>Inject a device loss at this frame ordinal (-1 = never).</summary>
     public static int ForceDeviceLostAtFrame = -1;
+#if DEBUG
     /// <summary><c>--fg dxgi-lost=N</c>: once the primary target has submitted this many frames, the backend answers ONE swap chain
     /// buffer reallocation with DXGI_ERROR_DEVICE_REMOVED and leaves the device healthy (-1 = never). The fault arm for a loss that
     /// only DXGI reports; <see cref="ForceDeviceLostAtFrame"/> removes the device itself, which is a different path.</summary>
     public static int ForceDxgiLostAtFrame = -1;
+#endif
     public static bool OpaqueWindow;
     /// <summary>High-resolution waitable-timer frame waits (default on).</summary>
     public static bool PreciseWait = true;
@@ -325,9 +325,11 @@ public static class EngineSwitches
             case "device-lost":
                 ForceDeviceLostAtFrame = value is not null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int f) && f > 0 ? f : -1;
                 return ForceDeviceLostAtFrame > 0;
+#if DEBUG
             case "dxgi-lost":
                 ForceDxgiLostAtFrame = value is not null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int dl) && dl > 0 ? dl : -1;
                 return ForceDxgiLostAtFrame > 0;
+#endif
             case "opaque": OpaqueWindow = true; return true;
             case "no-precise-wait": PreciseWait = false; return true;
             case "no-vsync": NoVsync = true; return true;

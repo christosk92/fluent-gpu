@@ -922,8 +922,9 @@ thread but recovered cooperatively, because recovery touches retained CPU state 
 
 ### 9.1 Detection (two sources, render thread + OS wait thread)
 
-1. **Primary: synchronous HRESULT** from `Present()` / `Submit()` on the render thread →
-   `Volatile.Write(ref _deviceLostReason, code)`.
+1. **Primary: synchronous device-loss HRESULT** from submit or a swapchain call on the render thread.
+   Record the loss even if the native device reports success. Wake the UI at the end of the render turn so an idle
+   window can enter recovery.
 2. **Backstop: `RegisterWaitForSingleObject`** on the device-lost fence (`fence → MaxValue` trick,
    gpu-renderer §17, architecture-spec §5.1). The callback runs on an **OS wait thread** and does
    **only** `Volatile.Write(ref _deviceLostReason, code)` + `RequestFrame()`. It **never** touches a
@@ -942,8 +943,8 @@ UI THREAD phase 1 (pump): reads Volatile.Read(_deviceLostReason) ONCE. If set:
    - Signal the render thread to enter RECOVER mode (a volatile recovery-request word).
 
 RENDER THREAD, on observing RECOVER (before TryAcquire):
-   1. WaitIdle / abandon in-flight (the device is gone; fences won't complete — use the recovery path,
-      not WaitForSingleObject which would hang). Dispose the dead device + all ComPtr (render-thread-confined).
+   1. Drain any work still running on a healthy native queue. On confirmed native removal or a removed fence,
+      skip the wait. Release the device and all ComPtr (render-thread-confined).
    2. Recreate device (next-best adapter → WARP fallback), recreate per-window swapchains + DComp visuals.
    3. RE-REALIZE GPU resources from retained CPU state: BrushTable/ClipTable re-upload (linear-premul
       recompute), GlyphAtlas re-rasterize from GlyphRunTable, image textures re-decode-or-re-upload from

@@ -20,7 +20,11 @@ internal static class GpuTeardownFence
     internal const int WaitSliceMs = 100;
     private const int Removed = unchecked((int)0x887A0005);
 
-    internal static bool IsRemovalError(int hr) => unchecked((uint)hr) is 0x887A0005u or 0x887A0006u or 0x887A0007u or 0x887A0020u;
+    /// <summary>The HRESULTs that mean the device is gone, whichever call returned them: DXGI_ERROR_DEVICE_REMOVED, _HUNG, _RESET
+    /// and DXGI_ERROR_DRIVER_INTERNAL_ERROR (what GetDeviceRemovedReason itself answers on a removed device), and
+    /// D3DDDIERR_DEVICEREMOVED, which Present may return in their place. The one classifier: the teardown drain here and every
+    /// HRESULT the device checks (<c>D3D12Device.NoteDeviceLossResult</c>) read it.</summary>
+    internal static bool IsRemovalError(int hr) => unchecked((uint)hr) is 0x887A0005u or 0x887A0006u or 0x887A0007u or 0x887A0020u or 0x88760870u;
 
     /// <returns>True for healthy retirement, false for device removal (release without signalling/waiting again).</returns>
     internal static bool Drain<T>(ref T fence, ulong value, bool signal) where T : struct, IGpuTeardownFence
