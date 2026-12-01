@@ -40,6 +40,8 @@ public sealed record TitleBarOptions
     /// lead island at a narrow window): the drag bands beside the centre column stop growing, so the field gets the room; the fixed drag strip before
     /// the captions stays. Read each render (a signal read here re-renders the bar).</summary>
     public Func<bool>? TabsFill { get; init; }
+    /// <summary>With a filling tab lane, register only the content as a client hit region.</summary>
+    public bool TabsHugClientRegion { get; init; }
     /// <summary>MERGED-ROW slot: the flexible, centred island that sits between the tab strip and the trailing island.
     /// Like <see cref="Content"/> the builder receives the LIVE measured width of its flexible column
     /// (<see cref="TitleBar.CenterAvail"/>) so an expanding search island can clamp itself. Setting this (or
@@ -242,6 +244,8 @@ public sealed class TitleBar : Component
     public bool TabsElasticLane;
     /// <summary>The tabs island fills the free lane while this answers true (see <see cref="TitleBarOptions.TabsFill"/>).</summary>
     public Func<bool>? TabsFill;
+    /// <summary>With a filling tab lane, let the space after its content serve as caption drag space.</summary>
+    public bool TabsHugClientRegion;
     /// <summary>MERGED ROW (the one-row chrome): the FLEXIBLE, centred island that lives between the tab strip and the
     /// trailing island — a window search box, a now-playing chip, … Setting this (or <see cref="Trailing"/>) switches the
     /// bar from the classic <c>Content</c>-XOR-<c>Tabs</c> shape into
@@ -349,6 +353,7 @@ public sealed class TitleBar : Component
                 PaneToggleEnabledSignal = options.PaneToggleEnabledSignal,
                 PaneToggleToolTip = options.PaneToggleToolTip,
                 Tabs = options.Tabs, TabsVersion = options.TabsVersion, TabsElasticLane = options.TabsElasticLane, TabsFill = options.TabsFill,
+                TabsHugClientRegion = options.TabsHugClientRegion,
                 Trailing = options.Trailing, CaptionLeading = options.CaptionLeading,
                 ContentVersion = options.ContentVersion,
                 ShowRailBaseline = options.ShowRailBaseline,
@@ -450,15 +455,25 @@ public sealed class TitleBar : Component
         // Opacity: the WinUI deactivated dim the content column has always had — the tabs island had none, which read
         // as a title bar half-lit on blur. Composited only; layout and hit-testing are untouched.
         bool tabsFill = merged && Tabs is not null && TabsFill?.Invoke() == true;
-        BoxEl TabsIsland(Func<Element> f) => new()
+        BoxEl TabsIsland(Func<Element> f)
         {
-            Direction = 0, AlignItems = FlexAlign.Stretch,
-            Grow = tabsFill ? 1f : 0f, Shrink = 1, MinWidth = 0f, Height = barH,
-            ClipToBounds = true,
-            Opacity = active ? 1f : 0.5f,
-            OnRealized = h => _tabs = h,
-            Children = [f()],
-        };
+            bool hugClient = tabsFill && TabsHugClientRegion;
+            var island = new BoxEl
+            {
+                Direction = 0, AlignItems = FlexAlign.Stretch,
+                Grow = tabsFill && !hugClient ? 1f : 0f, Shrink = 1f, MinWidth = 0f, Height = barH,
+                ClipToBounds = true,
+                Opacity = active ? 1f : 0.5f,
+                OnRealized = h => _tabs = h,
+                OnBoundsChanged = hugClient ? _mergedIslandBounds ??= _ => RequestRegionPush() : null,
+                Children = [f()],
+            };
+            return hugClient ? new BoxEl
+            {
+                Direction = 0, Grow = 1f, Shrink = 1f, Basis = 0f, MinWidth = 0f, Height = barH,
+                Children = [island],
+            } : island;
+        }
 
         if (merged)
         {
@@ -478,6 +493,7 @@ public sealed class TitleBar : Component
             {
                 Direction = 0, AlignItems = FlexAlign.Center,
                 OnRealized = h => _center = h,
+                OnBoundsChanged = TabsHugClientRegion ? _mergedIslandBounds ??= _ => RequestRegionPush() : null,
                 Children = CenterContent is { } cc ? [cc(centerAvail)] : [],
             };
             var centerCol = new BoxEl
@@ -658,6 +674,7 @@ public sealed class TitleBar : Component
 
     InputHooks? _rowHooks;
     Action<RectF>? _leadPadBounds;
+    Action<RectF>? _mergedIslandBounds;
     bool _rowPushQueued;
     Action? _rowPushQueuedAction;
 

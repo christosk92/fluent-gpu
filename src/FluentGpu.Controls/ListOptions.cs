@@ -272,6 +272,9 @@ public sealed record InsertionOptions
     /// <summary>Optional in-gap preview content (the app owns the CARDS; the view owns their position and the gap).
     /// Null ⇒ the line alone marks the insertion point.</summary>
     public Func<object?, int, Element>? GapPreview { get; init; }
+    /// <summary>Live leading and trailing insets across the list. Use when a full-width scroller has a narrower
+    /// item column. These bounds apply to both the insertion hit area and its line and preview.</summary>
+    public Func<(float Start, float End)>? CrossInsets { get; init; }
     /// <summary>Optional drop caption (<see cref="DragSession.Caption"/>) — "Move 3 tracks". Refreshed per move, and
     /// also once per frame while an edge auto-scroll is running (the destination re-projects under a still pointer,
     /// inside the 0-alloc frame region), so prefer a cached/precomputed string over interpolating one per call.</summary>

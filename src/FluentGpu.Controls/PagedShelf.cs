@@ -697,7 +697,7 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
     int _shownCount;                               // the columns the strip was last rendered at (what it draws until the next render re-fits)
     bool _slideHeld;                               // HoldForSlide held them through a structure change that moves the count
     bool _sliding;                                 // the cards ease from _slideFromCardW to the landing fit as the live width moves to the structure width
-    float _slideFromW, _slideFromCardW;
+    float _slideFromW, _slideFromCardW, _slideToW;
 
     /// <summary>The structure width moved to <paramref name="sw"/> (inside the arrange, before the strip's own): when that changes a single row's count,
     /// hold the columns and the card width the strip draws, so this arrange keeps them and the next render re-fits from them. A move that keeps the
@@ -1010,8 +1010,7 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         if ((uint)index >= (uint)count) return;
         // Peek-only page grid (PageGrid reads the subscribing _count — this runs from focus dispatch, which may sit
         // inside a tracked run; it must never subscribe anything).
-        int cols = Math.Max(1, FillRowVirtualLayout.Fit(_sw.Peek(), _minCardW, _maxCardW, _gap, _perPageOverride, _fixedCardW, _maxColumns).PerPage);
-        int leadSpan = _leadSpanSig.Peek();
+        var (cols, _, leadSpan) = PresentedFit();
         int maxPage = Math.Max(0, PageCountFor(count, cols, leadSpan) - 1);
         int page = Math.Clamp(PageOfItem(index, cols, leadSpan), 0, maxPage);
         if (page != Math.Clamp(_page.Peek(), 0, maxPage)) GoToPage(page);
@@ -1443,19 +1442,25 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         // The FIRST render writes it too when it already knows a real width (the call site's width memory): no card has realized yet, so the
         // cards realize at it and nothing re-renders (audit FU2c: without it every card realized at the provisional fit and re-rendered a frame
         // after the mount frame).
-        // A single row's slide (see HoldForSlide): the count re-fits here at the width the cards are drawn at, then eases with the live width.
+        // A single row's slide: start a new fit from the width the cards actually draw at. A measured strip already holds
+        // that width in its layout, so a dock cannot move its cells before the render that sizes the card content.
         _shownCount = perPageColumns;
-        if (!_measured && _rows == 1 && !_cardWidthAgnostic && _layout is { } slid)
+        if ((_measured || _rows == 1) && !_cardWidthAgnostic && _layout is { } slid)
         {
-            if (_slideHeld && laidOut.IsSet && laidOut.PerPage != perPageColumns && liveW > 1f && MathF.Abs(liveW - w) > 0.5f)
+            bool refit = (_slideHeld || _measured) && laidOut.IsSet && laidOut.PerPage != perPageColumns;
+            bool retarget = _measured && _sliding && MathF.Abs(_slideToW - w) > 0.5f;
+            bool inFlight = liveW > 1f && MathF.Abs(liveW - w) > 0.5f;
+            if ((refit || retarget) && inFlight)
             {
                 _sliding = true;
                 _slideFromW = liveW;
                 _slideFromCardW = laidOut.CardW;
+                _slideToW = w;
             }
             _slideHeld = false;
+            if (_measured && !inFlight) _sliding = false;
             if (_sliding) cardW = SlideCardW(liveW);
-            if ((_sliding ? slid.HoldColumns(perPageColumns, cardW) : slid.HoldColumns(0))
+            if ((_sliding || _measured ? slid.HoldColumns(perPageColumns, cardW) : slid.HoldColumns(0))
                 && Context.Scene is { } slideScene && ShelfViewport is { IsNull: false } slideVp && slideScene.IsLive(slideVp) && slideScene.HasScroll(slideVp))
                 slideScene.Mark(slideVp, NodeFlags.LayoutDirty | NodeFlags.VirtualRangeDirty);
         }
@@ -1507,6 +1512,8 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         // realized item from where it was drawn to where it is now. Decided here, where the old geometry (`laidOut`, read before the
         // band re-fit above) and the new placement are both known; a width that only resizes the cards follows the layout as before.
         int rowsNow = _measured ? 1 : _rows;
+        bool keepMeasuredPage = _measured && !_remapPending && laidOut.IsSet
+            && (laidOut.PerPage != perPageColumns || laidOut.LeadSpan != effSpan);
         // Not before the strip's first seat: until then the layout holds a provisional fit (a hint width), never a drawn one.
         if (!_firstRealize && laidOut.IsSet && laidOut.RowH > 0f
             && (_remapPending || laidOut.PerPage != perPageColumns || laidOut.Rows != rowsNow || laidOut.LeadSpan != effSpan))
@@ -1727,7 +1734,9 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         // a re-fit is a correction, not a navigation, so it snaps the offset onto the new grid with no glide.
         UseLayoutEffect(() =>
         {
-            if (needProbe || w <= 1f) return;
+            // A gated strip can finish its probe before the viewport mounts. Wait for its actual first seat.
+            // Re-probes keep their live viewport, so an already presented page should follow the changing fit.
+            if (!stripMounted || w <= 1f || ShelfViewport.IsNull || (needProbe && _firstRealize)) return;
             // E18 — the FIRST realize always seeks (even a page-0 rest, harmlessly), and NEVER animates: a retained
             // page seeded from a rebound controller (see the ctor) must land immediately, not glide into view from
             // offset 0. Consumed unconditionally, whether or not a controller was bound at all.
@@ -1738,21 +1747,28 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
             // every page past 0, so resting on page 2 while the lead gains/loses its span must snap (never animate,
             // exactly like a resize refit) onto the new item boundary or the strip goes stale relative to the header.
             bool refit = perPageColumns != _lastVirtualColumns || MathF.Abs(cardW - _lastVirtualCardW) > 0.25f
-                       || leadSpan != _lastVirtualLeadSpan || _rows != _lastVirtualRows;
+                       || effSpan != _lastVirtualLeadSpan || _rows != _lastVirtualRows;
             if (!firstRealize && !animate && !refit) return; // metadata remeasurement preserves a free-panned offset
             _lastVirtualNav = nav;
             _lastVirtualColumns = perPageColumns;
             _lastVirtualCardW = cardW;
-            _lastVirtualLeadSpan = leadSpan;
+            _lastVirtualLeadSpan = effSpan;
             _lastVirtualRows = _rows;
-            int targetPage = _page.Peek();
+            int targetPage = Math.Clamp(_page.Peek(), 0, maxPage);
+            if (!firstRealize && !animate && keepMeasuredPage)
+            {
+                // The old first card still belongs on screen when the same page number now holds a different range.
+                int firstItem = laidOut.FirstItemOfPage(page);
+                targetPage = Math.Clamp(PageOfItem(firstItem, perPageColumns, effSpan), 0, maxPage);
+                _page.SetIfChanged(targetPage);
+            }
             // Span-aware start index (FirstItemOfPage; identity page*perPageItems when leadSpan==1 — see VirtualLayout).
             // _layout is non-null here: it was built earlier in THIS render (Element body = … below runs before this
             // effect, since UseLayoutEffect callbacks fire post-commit, after the whole render already ran).
             int startIndex = (_measured || _rows == 1) && _layout is { } lay
                 ? lay.FirstItemOfPage(targetPage) : targetPage * perPageItems;
             _ctl.StartBringItemIntoView(startIndex, 0f, animate && !Motion.ReducedMotion);
-        }, DepKey.From(HashCode.Combine(nav, perPageColumns, cardW, needProbe, leadSpan, _rows)));
+        }, DepKey.From(HashCode.Combine(nav, perPageColumns, cardW, needProbe, effSpan, _rows, stripMounted)));
 
         // The re-fit glide (decided above), queued from the layout effect after the one above re-seated the page (layout effects run in
         // order) to run once this frame's layout has settled (see SeedGlide).
@@ -1883,15 +1899,21 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         => (_measured || _rows == 1) && leadSpan > 1 && cols >= FillRowVirtualLayout.MinColsFor(leadSpan, _leadMinColumns)
             ? leadSpan : 1;
 
-    // ── The LIVE page grid at the current fit: columns per page, the page stride in OFFSET space, and the page count.
-    // Every page↔offset conversion goes through this one place, so the pager, the settled-offset re-sync, the snap interval
-    // and the re-snap target can never disagree. Reads _w.Peek() (never subscribes): the callers are effects and scroll
-    // callbacks whose closures freeze at ItemsView mount, so they must NOT capture a render-time fit.
+    // The measured strip owns its presented fit through a resize. Other strips read the viewport signals
+    // untracked because these effects and callbacks outlive any one render.
+    (int Cols, float Stride, int LeadSpan) PresentedFit()
+    {
+        FillRowGeometry fit = _measured && _layout is { HeldColumns: > 0 } measured ? measured.Geometry : default;
+        if (fit.IsSet) return (fit.PerPage, fit.CardW + fit.Gap, fit.LeadSpan);
+        int cols = ColumnsAt(_sw.Peek());
+        return (cols, CardWAt(_w.Peek(), cols) + _gap, _leadSpanSig.Peek());
+    }
+
+    // The live page grid serves the pager, the settle re-sync, and snap targets.
     (int Cols, float PageW, int PageCount) PageGrid()
     {
-        int cols = ColumnsAt(_sw.Peek());
-        float cw = CardWAt(_w.Peek(), cols);
-        return (cols, cols * (cw + _gap), PageCountFor(_count, cols, _leadSpanSig.Peek()));
+        var (cols, stride, leadSpan) = PresentedFit();
+        return (cols, cols * stride, PageCountFor(_count, cols, leadSpan));
     }
 
     // The page the settled offset actually shows. Mirrors the glide target math: page ⇒ page·cols·stride px.
@@ -2154,11 +2176,12 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
     /// <see cref="_liveStrip"/>: every field of a propless <c>Embed.Comp</c> freezes at mount, so a rebuild could only
     /// ever produce garbage). Deferring the build to the mount render is also what keeps the frozen overscan honest:
     /// it is the fit live at mount, exactly as before.</summary>
-    Element MeasuredLiveStrip(int perPageItems, bool fade)
+    Element MeasuredLiveStrip(int perPageItems, float cardW, bool fade)
     {
         if (_liveStrip is { } cached) return cached;
         var layout = _layout ??= new FillRowVirtualLayout(_minCardW, _maxCardW, _gap, 1, _perPageOverride, _fixedCardW, _maxColumns,
             leadInset: HaloBleed, trailInset: HaloBleed, leadMinColumns: _leadMinColumns);
+        if (!_cardWidthAgnostic) layout.HoldColumns(perPageItems, cardW);
         Element strip = ItemsView.CreateBound(
             _items,
             BindCard,
@@ -2240,7 +2263,7 @@ internal sealed class PagedShelfCore<T> : Component, IPropsHost
         // ItemsView once the height is locked AND the shelf is inside the viewport band (ShelfViewportBand), and a
         // reference-stable empty box until then. The shelf's BOX is unchanged either way (the Height below is the
         // probe's lock, published whether or not the strip is mounted), so gating moves no pixel of anything else.
-        Element strip = measuredH > 0f && stripMounted ? MeasuredLiveStrip(perPageItems, fade) : StripPlaceholder;
+        Element strip = measuredH > 0f && stripMounted ? MeasuredLiveStrip(perPageItems, cardW, fade) : StripPlaceholder;
         return _parts.Apply(PagedShelf.PartViewport, new BoxEl
         {
             // + both clearances: the viewport (and the inner scroller it hosts) both clip at this height; the extra
