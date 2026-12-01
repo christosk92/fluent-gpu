@@ -2327,6 +2327,8 @@ public sealed class ItemsView : Component, IPropsHost
         }
 
         if (insertion is { } insHost)
+        {
+            Element[] cues = [Embed.Comp(() => new ItemsViewInsertionPreview(insHost)), insHost.Line()];
             itemsHost = new BoxEl
             {
                 Key = "fg-insertion-host",
@@ -2334,23 +2336,14 @@ public sealed class ItemsView : Component, IPropsHost
                 // of their own: they, and the spotlight's window (the host's box), stay on the list's box.
                 ZStack = true, Grow = Grow, Shrink = 1f, MinHeight = 0f, ClipToBounds = !bleed,
                 DropTarget = insHost.Spec,
-                Children = bleed
-                    ?
-                    [
-                        itemsHost,
-                        new BoxEl
-                        {
-                            ZStack = true, ClipToBounds = true, HitTestVisible = false,
-                            Children = [Embed.Comp(() => new ItemsViewInsertionPreview(insHost)), insHost.Line()],
-                        },
-                    ]
-                    :
-                    [
-                        itemsHost,
-                        Embed.Comp(() => new ItemsViewInsertionPreview(insHost)),
-                        insHost.Line(),
-                    ],
+                OnRealized = insHost.Options.CrossInsets is null ? null : insHost.RealizeHost,
+                Children = insHost.Options.CrossInsets is { } insets
+                    ? [itemsHost, InsetCues(cues, horizontal, insets)]
+                    : bleed
+                        ? [itemsHost, new BoxEl { ZStack = true, ClipToBounds = true, HitTestVisible = false, Children = cues }]
+                        : [itemsHost, cues[0], cues[1]],
             };
+        }
 
         Element[] rootChildren = [itemsHost];
 
@@ -2363,6 +2356,27 @@ public sealed class ItemsView : Component, IPropsHost
             OnKeyDown = OnRootKey,      // bubbles up from the focused ItemContainer (dispatcher key routing)
             OnCharInput = OnRootChar,   // typeahead
             Children = rootChildren,
+        };
+    }
+
+    private static BoxEl InsetCues(Element[] cues, bool horizontal, Func<(float Start, float End)> insets)
+    {
+        BoxEl Spacer(Func<float> size) => new()
+        {
+            Width = horizontal ? float.NaN : Prop.Of(size),
+            Height = horizontal ? Prop.Of(size) : float.NaN,
+            HitTestVisible = false,
+        };
+        return new BoxEl
+        {
+            Direction = horizontal ? (byte)1 : (byte)0, HitTestVisible = false,
+            Children =
+            [
+                Spacer(() => insets().Start),
+                new BoxEl { ZStack = true, Grow = 1f, Basis = 0f, MinWidth = 0f, MinHeight = 0f,
+                    ClipToBounds = true, HitTestVisible = false, Children = cues },
+                Spacer(() => insets().End),
+            ],
         };
     }
 
@@ -2455,6 +2469,7 @@ internal sealed class ItemsViewInsertion
     private object? _payload;
     private InsertionPlan _plan;
     private NodeHandle _dragSource;
+    private NodeHandle _host;
 
     // Gesture-local policy snapshot. A re-render mid-drag (a live membership push, a breakpoint cross, a sort change)
     // must not move the range the user is aiming at out from under the pointer. The GEOMETRY is read live instead —
@@ -2478,9 +2493,22 @@ internal sealed class ItemsViewInsertion
             CanAccept = s => Accepts(s.Payload),
             VisualPolicy = options.VisualPolicy,
             SpotlightWhen = options.SpotlightWhen,
-            Transparent = options.Transparent is { } skip ? s => skip(s.Payload) : null,
+            Transparent = options.Transparent is not null || options.CrossInsets is not null ? Skips : null,
             RefusalCaption = options.RefusalCaption is { } why ? s => why(s.Payload) : null,
         };
+    }
+
+    internal void RealizeHost(NodeHandle host) => _host = host;
+
+    private bool Skips(DragSession session)
+    {
+        if (Options.Transparent?.Invoke(session.Payload) == true) return true;
+        if (Options.CrossInsets is not { } insets || Scene is not { } scene || !scene.IsLive(_host)) return false;
+        var (start, end) = insets();
+        var bounds = scene.AbsoluteRect(_host);
+        float cross = Horizontal ? session.Position.Y - bounds.Y : session.Position.X - bounds.X;
+        float extent = Horizontal ? bounds.H : bounds.W;
+        return cross < start || cross >= extent - end;
     }
 
     internal bool Active => _plan.IsActive;

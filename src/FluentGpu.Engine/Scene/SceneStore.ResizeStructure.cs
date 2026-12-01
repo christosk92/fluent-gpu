@@ -13,6 +13,7 @@ namespace FluentGpu.Scene;
 public sealed partial class SceneStore
 {
     private readonly List<NodeHandle> _structureChanged = new(16);
+    internal readonly HashSet<NodeHandle> ScrollAnchorBoundaries = [];
 
     /// <summary>The nodes whose declared structure changed this frame (<see cref="NoteStructureChanged"/>), in the order noted.</summary>
     public List<NodeHandle> StructureChanged => _structureChanged;
@@ -29,5 +30,11 @@ public sealed partial class SceneStore
         if (node.IsNull) return;
         _structureChanged.Add(node);
         OnStructureChanged?.Invoke(node);
+    }
+
+    /// <summary>For this frame's scroll anchoring, use this item's top if its contents are being rearranged.</summary>
+    public void NoteScrollAnchorBoundary(NodeHandle node)
+    {
+        if (!node.IsNull) ScrollAnchorBoundaries.Add(node);
     }
 }
