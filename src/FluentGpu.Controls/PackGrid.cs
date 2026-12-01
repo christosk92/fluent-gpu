@@ -50,6 +50,8 @@ public sealed record PackGridOptions<T>
     /// <summary>From the theme's tier record; read at pack time.</summary>
     public required Func<PackMetrics> Metrics { get; init; }
     public LayoutTransition Reflow { get; init; } = PackGrid.Reflow;
+    /// <summary>During a width change, anchor by each packed item's top. Column changes place items in their new cells together.</summary>
+    public bool SnapColumnChanges { get; init; }
     /// <summary>An item ADDED while mounted; an item the window reaches mounts without it.</summary>
     public EnterExit Enter { get; init; } = PackGrid.FadeIn;
     public EnterExit Exit { get; init; } = PackGrid.FadeOut;
@@ -340,6 +342,14 @@ internal sealed class PackGridView<T> : Component, IPackGridHost, IPackReorderHo
         stamp = Mix(stamp, BitConverter.SingleToUInt32Bits(width));
         var r = Result;
         bool repacked = stamp != _packStamp || shown != r.Count;
+        bool columnsChanged = repacked && r.Width > 0f && width > 0f && metrics.Columns != _metrics.Columns;
+        bool snapColumns = o.SnapColumnChanges && columnsChanged && _liftKey is null;
+        if (o.SnapColumnChanges && repacked && r.Width > 0f && width > 0f && (columnsChanged || r.Width != width)
+            && _scrollHandle is { } scroll && scroll.Offset.Peek() > 0 && Context.Scene is { } scene)
+        {
+            foreach (string key in _realized)
+                if (_cells.TryGetValue(key, out var cell) && scene.IsLive(cell.Node)) scene.NoteScrollAnchorBoundary(cell.Node);
+        }
         // A plain width change (the same structure at another width: a window resize inside one tier) is not a re-flow: the tiles
         // follow the width at once, with their content, as the page around them does. Animating the box while its content lays out
         // at the new width at once would make every right-aligned part jump inside a box still easing. Nor is a followed extent's change
@@ -418,7 +428,7 @@ internal sealed class PackGridView<T> : Component, IPackGridHost, IPackReorderHo
             }
             anim = anim with { Exit = leaving ? default : o.Exit };
             if (leaving) _leavingNext.Add(key);
-            LayoutTransition? animate = widthOnly ? null : anim;
+            LayoutTransition? animate = widthOnly || snapColumns ? null : anim;
             T item = ItemAt(_show[i]);
             bool tileLike = _entries[i].Kind is PackEntryKind.Tile or PackEntryKind.Band;
             bool canLift = reorderOn && tileLike && phase != PackItemPhase.Provisional && (Reorder!.CanLift?.Invoke(item) ?? true);

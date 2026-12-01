@@ -648,10 +648,7 @@ public sealed class FillRowVirtualLayout : IViewportVirtualLayout
     /// lands on a card edge, but the ITEM it lands on shifts back by that same <c>s - 1</c>. <c>s == 1</c> makes this
     /// identity (<c>FirstItemOfPage(p) == p * PerPage</c>), the byte-identical fallback. Allocation-free; O(1).</summary>
     public int FirstItemOfPage(int page)
-    {
-        if (page <= 0) return 0;
-        return Math.Max(0, page * _perPage - (EffectiveLeadSpan - 1));
-    }
+        => FillRowGeometry.FirstItemOfPage(page, _perPage, EffectiveLeadSpan);
 
     public void SetViewport(float mainExtent, float crossSize)
     {
@@ -756,6 +753,12 @@ public readonly record struct FillRowGeometry(int Rows, int PerPage, float CardW
 
     /// <summary>Item <paramref name="i"/>'s content-space rect at this geometry.</summary>
     public RectF ItemRect(int i) => FillRowVirtualLayout.RectOf(i, Rows, CardW, Gap, RowH, LeadInset, LeadSpan);
+
+    /// <summary>The first item on a page of this single-row geometry.</summary>
+    public int FirstItemOfPage(int page) => FirstItemOfPage(page, PerPage, LeadSpan);
+
+    internal static int FirstItemOfPage(int page, int columns, int leadSpan)
+        => page <= 0 ? 0 : Math.Max(0, page * columns - (leadSpan - 1));
 
     /// <summary>The same placement: only the card width, the row height or the gap differ, so a host whose items keep their columns, rows and
     /// pages follows the layout without a re-fit.</summary>
