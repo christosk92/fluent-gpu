@@ -1051,6 +1051,30 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         }
     }
 
+    // The second fault arm, --fg dxgi-lost=N (EngineSwitches.ForceDxgiLostAtFrame): the loss InjectDeviceLost cannot make. DXGI
+    // answers a swap chain call with DXGI_ERROR_DEVICE_REMOVED while ID3D12Device::GetDeviceRemovedReason still says S_OK: the
+    // adapter that drives the display was replaced (a driver install, a GPU taken away) under a render device that is fine. Once
+    // the primary target has submitted N frames, ONE buffer reallocation (ReallocateBuffers: a window or popup resize) is answered
+    // with that HRESULT instead of calling ResizeBuffers; the engine has released its back buffers by then, as in the real case,
+    // and the device is not touched. One shot per process.
+    private bool _dxgiLossInjected;
+
+    private bool TakeInjectedDxgiLoss(D3D12Swapchain target, uint bw, uint bh)
+    {
+        int at = FluentGpu.Hosting.EngineSwitches.ForceDxgiLostAtFrame;
+        if (at <= 0 || _dxgiLossInjected || _primarySwapchain is null || _primarySwapchain.SubmitSequence < (ulong)at) return false;
+        _dxgiLossInjected = true;
+        Diag.Line($"[d3d12] dxgi-lost fault arm: ResizeBuffers({bw}x{bh}) target={target.Ordinal} answers 0x887A0005 after {_primarySwapchain.SubmitSequence} primary submits, GetDeviceRemovedReason=0x{(_device == null ? 0u : (uint)_device->GetDeviceRemovedReason()):X8}");
+        return true;
+    }
+
+    /// <summary>IDXGISwapChain::ResizeBuffers on <paramref name="target"/> (or the <c>dxgi-lost</c> fault arm's answer).</summary>
+    private HRESULT ResizeTargetBuffers(D3D12Swapchain target, uint bw, uint bh)
+    {
+        if (TakeInjectedDxgiLoss(target, bw, bh)) return (HRESULT)unchecked((int)0x887A0005u);   // DXGI_ERROR_DEVICE_REMOVED
+        return target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
+    }
+
     // The AppHost UI recover gate polls this: consume a pending live adapter switch (Settings > About picker →
     // GpuAdapterInfo.RequestAdapterSwitch). Test-and-clear so the host can drive the device-loss rendezvous once,
     // re-running InitDevice on the newly-preferred adapter. Keeps the Engine seam TerraFX-free (the flag lives here).
@@ -5434,7 +5458,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             }
         }
         const uint E_OUTOFMEMORY_HR = 0x8007000E;
-        HRESULT hr = target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
+        HRESULT hr = ResizeTargetBuffers(target, bw, bh);
         uint firstHr = (uint)(int)hr;
         int attempts = 1;
         while ((uint)(int)hr == E_OUTOFMEMORY_HR && attempts <= ReallocOomRetries)
@@ -5442,7 +5466,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             WaitForGpu();
             _ = DwmFlush();
             bw = w; bh = h;   // ask for the least
-            hr = target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
+            hr = ResizeTargetBuffers(target, bw, bh);
             attempts++;
         }
         if (firstHr == E_OUTOFMEMORY_HR) LogFailedRealloc(target, w, h, firstHr, attempts, recovered: (int)hr >= 0);
@@ -5459,7 +5483,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         // that refuses the source size gets buffers of the window's size after all (and keeps exact buffers from then on).
         if ((bw != w || bh != h) && !TrySetSourceSize(target, w, h))
         {
-            Check(target.SwapChain->ResizeBuffers(FRAME_COUNT, w, h, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags), "ResizeBuffers");
+            Check(ResizeTargetBuffers(target, w, h), "ResizeBuffers");
             target.BufW = w; target.BufH = h;
             target.ReallocCount++;
         }
