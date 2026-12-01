@@ -216,6 +216,7 @@ public sealed unsafe partial class D3D12Device
     private bool PlaneFailed(HRESULT hr, string what)
     {
         if ((int)hr >= 0) return false;
+        if (NoteDeviceLossResult((int)hr, what)) return true;
         _planeFailed = true;
         Console.Error.WriteLine("[backdrop.plane] " + what + " failed: 0x" + ((uint)hr).ToString("X8", CultureInfo.InvariantCulture) + "; the plane stays off");
         return true;
@@ -327,6 +328,7 @@ public sealed unsafe partial class D3D12Device
         HRESULT hr = (HRESULT)Gen.IDXGISwapChainVtbl.Present(_planeSc, 0, 0);
         if ((int)hr < 0)
         {
+            NoteDeviceLossResult((int)hr, "Backdrop plane Present");
             _planePresentFail++;
             _planeCopyDue = true;   // the written buffer was not shown: the next fed turn copies again
             if (_planePresentFailHr != (uint)hr)

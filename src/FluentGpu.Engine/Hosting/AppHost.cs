@@ -4187,9 +4187,24 @@ public sealed partial class AppHost : IDisposable
     /// commit and lands here, in the DWM frame of its present.</summary>
     private void CommitVideoTurnAfterPresent() => CommitVideoTurn(Volatile.Read(ref _childRenderSources));
 
+    /// <summary>Render thread, parent host: the render loop's post-turn hook. First the loss wake: a device loss is recorded on
+    /// this thread (a failed present or submit, a swap chain call that reported it) and only the UI loop acts on it, at the top
+    /// of its next frame (<see cref="RunFrame"/>'s recover gate). An idle UI loop has no next frame, so a turn that ends with a
+    /// loss recorded and no recovery asked for yet wakes it (threading-render-seam.md §9.1: detect = record + request a frame).
+    /// Otherwise commit the turn's composition changes.</summary>
+    private void EndRenderTurn()
+    {
+        if (_deviceLost is { } recovery && _device.PollDeviceLost() != 0)
+        {
+            if (recovery.RecoverRequest == 0) _window.Wake();
+            return;
+        }
+        CommitVideoTurnAfterPresent();
+    }
+
     /// <summary>The render loop with THIS host's real callbacks: the submit, the children's drain (extraDrain, before the present
-    /// decision), the motion tick, the slot take, the pace evidence, the structural video pre-turn and the post-present commit
-    /// (<see cref="CommitVideoTurnAfterPresent"/>). ONE place builds it — the constructor for a windowed host and
+    /// decision), the motion tick, the slot take, the pace evidence, the structural video pre-turn and the post-turn hook
+    /// (<see cref="EndRenderTurn"/>: the loss wake and the post-present commit). ONE place builds it — the constructor for a windowed host and
     /// <see cref="InstallRenderThreadForTest"/> for a headless one — so a test can pin which callback runs where (a headless
     /// window never goes async on its own, which is how the wiring used to have no coverage).</summary>
     private Threading.RenderThread BuildRenderThread(bool async, FluentGpu.Pal.IRenderDisplayClock? displayClock)
@@ -4200,7 +4215,7 @@ public sealed partial class AppHost : IDisposable
             takePresentSlot: _device.TryTakePresentSlot, paceHost: SamplePaceHostState,
             submitAbortHandleSink: _device.SetSubmitAbortHandle,
             ownMotion: HasOwnRenderMotion, childPaceBegin: BeginChildPaceWindow, childPaceReport: DescribeChildPace,
-            presentSplit: SamplePresentSplit, preTurn: DrainVideoStructuralPreTurn, postTurn: CommitVideoTurnAfterPresent,
+            presentSplit: SamplePresentSplit, preTurn: DrainVideoStructuralPreTurn, postTurn: EndRenderTurn,
             idleTrim: TrimIdleOnRenderThread, tickPresented: MotionTurnPresented)
         { LedgerSink = LedgerRenderTurn };
 
@@ -8311,7 +8326,11 @@ public sealed partial class AppHost : IDisposable
             var chrome = new PopupChromeMetrics(contentPx, opensUp, MathF.Max(0f, closedRatio), 8f * s, 1f * s);
             if (OwningRenderThread is null)
             {
-                if (slot.Swapchain is { } sc) { sc.Resize(new Size2(wpx, hpx)); sc.ConfigurePopupChrome(chrome); }
+                if (slot.Swapchain is { } sc)
+                {
+                    try { sc.Resize(new Size2(wpx, hpx)); sc.ConfigurePopupChrome(chrome); }
+                    catch (Exception) when (_device.NoteIfDeviceLost()) { }
+                }
             }
             else if (!slot.CreateFailed)
                 PostPopupRenderAction(new PopupRenderAction(PopupRenderOp.ResizeAndChrome, slot, new Size2(wpx, hpx), chrome));

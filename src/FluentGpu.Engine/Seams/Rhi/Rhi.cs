@@ -267,9 +267,12 @@ public partial interface IGpuDevice : IDisposable
     /// bookkeeping, and clear the lost-reason. Invoked from the render loop's recover gate under the UI's park. No-op default.</summary>
     void RecoverDevice() { }
 
-    /// <summary>Render thread (Step 4): after a submit/present threw, was it a device removal? If so, record the reason
-    /// (so the UI recover gate fires) and return true so the caller can SWALLOW the exception (keeping the render thread
-    /// alive). Returns false for a non-device-loss throw (a genuine bug — must not be masked). Default false.</summary>
+    /// <summary>Render thread (Step 4): after a submit/present/resize threw, is the device lost? True when a loss is recorded
+    /// (<see cref="PollDeviceLost"/> non-zero) or the device reports one now, which is then recorded so the UI recover gate
+    /// fires: the caller SWALLOWS the exception (keeping the render thread alive). Returns false for a non-device-loss throw
+    /// (a genuine bug — must not be masked). The backend records a loss where it LEARNS of it, the failed call included: a
+    /// swap chain call may report the loss while the device itself does not yet (D3D12: a DXGI device-loss HRESULT is recorded
+    /// by the check that throws), so this answers true for that throw too. Default false.</summary>
     bool NoteIfDeviceLost() => false;
 
     /// <summary>Diagnostic hook invoked after device loss is confirmed and before <see cref="RecoverDevice"/> releases

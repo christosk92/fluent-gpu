@@ -430,7 +430,7 @@ public sealed class RenderThread : IDisposable
                 if (drainQpc > _childDrainMaxQpc) _childDrainMaxQpc = drainQpc;
             }
             bool motionLive = PresentTurn(turnStart);
-            _postTurn?.Invoke();   // the turn's one composition commit: the children's and the parent's placements, one DWM frame (F080)
+            _postTurn?.Invoke();   // the UI wake for a loss this turn recorded, then the turn's one composition commit: the children's and the parent's placements, one DWM frame (F080)
             if (FrameLedger.Enabled && LedgerSink is { } ledger) HandLedgerTurn(ledger, waitStart, turnStart);
             ReportPace(turnStart, motionLive);
             bool forceIdleTrim = Interlocked.Exchange(ref _idleTrimForce, 0) != 0;

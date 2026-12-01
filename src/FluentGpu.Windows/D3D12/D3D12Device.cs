@@ -718,9 +718,19 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     // Per-stage pipeline bring-up ms, formatted once by EnsurePipelines for the always-on [d3d12.boot] line.
     private string _pipeStageMs = "";
 
-    private static void Check(HRESULT hr, string what)
+    // Every HRESULT this device checks goes through here, so a device-loss code is recorded where it is returned
+    // (NoteDeviceLossResult) and no call site can drop that evidence: the host's `when (NoteIfDeviceLost())` filters then see
+    // the loss whether or not ID3D12Device::GetDeviceRemovedReason agrees yet. Any other failure throws exactly as before.
+    private void Check(HRESULT hr, string what)
     {
-        if ((int)hr < 0) throw new InvalidOperationException($"{what} failed: 0x{(uint)hr:X8}");
+        if ((int)hr < 0) ThrowFailed((int)hr, what);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private void ThrowFailed(int hr, string what)
+    {
+        NoteDeviceLossResult(hr, what);
+        throw new InvalidOperationException($"{what} failed: 0x{(uint)hr:X8}");
     }
 
     private static void SetName(ID3D12Device* obj, string name) { if (obj != null) { fixed (char* p = name) _ = obj->SetName(p); } }
@@ -880,15 +890,16 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     public void EnableAsyncDeviceLostSignaling() => _signalDeviceLostInsteadOfThrow = true;
     public int PollDeviceLost() => System.Threading.Volatile.Read(ref _deviceLostReason);
 
-    // Render thread: a submit/present just threw. If the device is actually removed, record the reason (so the UI recover
-    // gate fires) and report true so the caller can SWALLOW the exception (keeping the render thread alive). Returns false
-    // for a non-device-loss throw (a genuine bug — must NOT be masked).
+    // Render thread: a submit/present just threw. If the device is lost, report true so the caller can SWALLOW the exception
+    // (keeping the render thread alive): a loss already RECORDED (by a fence, a Present, or the Check of any call that
+    // returned a device-loss HRESULT: NoteDeviceLossResult), or one the device reports now, which is recorded here so the UI
+    // recover gate fires. Returns false for a non-device-loss throw (a genuine bug — must NOT be masked).
     public bool NoteIfDeviceLost()
     {
         if (System.Threading.Volatile.Read(ref _deviceLostReason) != 0) return true;
         if (_device == null) return false;
         int reason = (int)_device->GetDeviceRemovedReason();
-        if (reason != 0) { System.Threading.Volatile.Write(ref _deviceLostReason, reason); return true; }
+        if (reason != 0) { RecordDeviceLoss(reason); return true; }
         return false;
     }
 
@@ -898,7 +909,30 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         // ID3D12Fence::GetCompletedValue's UINT64_MAX is itself the documented device-removal sentinel. Preserve that
         // evidence even if GetDeviceRemovedReason races and briefly returns S_OK, so the ordinary host recovery gate
         // still owns teardown/recreation instead of letting this submit continue into unresolved readback memory.
-        System.Threading.Volatile.Write(ref _deviceLostReason, unchecked((int)0x887A0005u));
+        RecordDeviceLoss(unchecked((int)0x887A0005u));
+    }
+
+    /// <summary>A device-loss HRESULT requests recovery even if the native device still reports S_OK.
+    /// Keep the native reason when available and use the failing call's result otherwise.</summary>
+    private bool NoteDeviceLossResult(int hr, string what)
+    {
+        if (!GpuTeardownFence.IsRemovalError(hr)) return false;
+        if (PollDeviceLost() != 0) return true;
+        int deviceReason = _device == null ? 0 : (int)_device->GetDeviceRemovedReason();
+        if (RecordDeviceLoss(deviceReason != 0 ? deviceReason : hr))
+            Diag.Line($"[d3d12] device loss reported by {what}: 0x{(uint)hr:X8} GetDeviceRemovedReason=0x{(uint)deviceReason:X8}");
+        return true;
+    }
+
+    private bool RecordDeviceLoss(int reason) => Interlocked.CompareExchange(ref _deviceLostReason, reason, 0) == 0;
+
+    /// <summary>Nothing is recorded into a target while a loss is recorded: the resize that reported it has already released
+    /// the target's back buffers (<see cref="ReallocateBuffers"/>), and the recovery rebuilds every target before the host
+    /// repaints. The throw lands in the callers' device-loss gate, like a submit the device itself refuses.</summary>
+    private void ThrowIfDeviceLost()
+    {
+        int reason = System.Threading.Volatile.Read(ref _deviceLostReason);
+        if (reason != 0) throw new InvalidOperationException($"Device lost (0x{(uint)reason:X8}): no submit until the recovery has rebuilt it.");
     }
 
     public void DumpDeviceLostDiagnostics(Action<string> write)
@@ -1007,7 +1041,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             int reason = (int)_device->GetDeviceRemovedReason();
             if (completed == ulong.MaxValue || reason != 0)
             {
-                if (reason != 0) System.Threading.Volatile.Write(ref _deviceLostReason, reason);
+                if (reason != 0) RecordDeviceLoss(reason);
                 else NoteRemovedFenceValue();
                 return false;
             }
@@ -1049,6 +1083,29 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             dev5->RemoveDevice();
             dev5->Release();
         }
+    }
+
+#if DEBUG
+    // Report the loss from ResizeBuffers without changing the native device. One shot per process.
+    private bool _dxgiLossInjected;
+
+    private bool TakeInjectedDxgiLoss(D3D12Swapchain target, uint bw, uint bh)
+    {
+        int at = FluentGpu.Hosting.EngineSwitches.ForceDxgiLostAtFrame;
+        if (at <= 0 || _dxgiLossInjected || _primarySwapchain is null || _primarySwapchain.SubmitSequence < (ulong)at) return false;
+        _dxgiLossInjected = true;
+        Diag.Line($"[d3d12] dxgi-lost fault arm: ResizeBuffers({bw}x{bh}) target={target.Ordinal} answers 0x887A0005 after {_primarySwapchain.SubmitSequence} primary submits, GetDeviceRemovedReason=0x{(_device == null ? 0u : (uint)_device->GetDeviceRemovedReason()):X8}");
+        return true;
+    }
+#endif
+
+    /// <summary>IDXGISwapChain::ResizeBuffers on <paramref name="target"/> (or the <c>dxgi-lost</c> fault arm's answer).</summary>
+    private HRESULT ResizeTargetBuffers(D3D12Swapchain target, uint bw, uint bh)
+    {
+#if DEBUG
+        if (TakeInjectedDxgiLoss(target, bw, bh)) return (HRESULT)unchecked((int)0x887A0005u);   // DXGI_ERROR_DEVICE_REMOVED
+#endif
+        return target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
     }
 
     // The AppHost UI recover gate polls this: consume a pending live adapter switch (Settings > About picker →
@@ -1499,6 +1556,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         {
             var sc = _swapchains[i];
             if (sc.BuildPending && !sc.Disposed) BuildPopupNow(sc);
+            if (PollDeviceLost() != 0) return;
         }
     }
 
@@ -1902,6 +1960,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     /// </summary>
     private int OpenSubmit(D3D12Swapchain sc, TargetFrameState f)
     {
+        ThrowIfDeviceLost();
         BeginTargetFrame(f);
         // Per-target stencil DSV (CANDIDATE FIX, INCIDENT 2026-09; Phase 1 §3.4): if THIS target's own DSV was
         // created at an earlier size (the target resized since, or it must now also cover a tile / region surface),
@@ -3635,13 +3694,21 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
 
     internal bool Vsync { get => _vsync; set => _vsync = value; }
 
+    private void HandlePresentFailure(int hr, string operation)
+    {
+        bool lost = NoteDeviceLossResult(hr, operation) || NoteIfDeviceLost();
+        if (lost && _signalDeviceLostInsteadOfThrow) return;
+        throw new InvalidOperationException($"{operation} failed: 0x{(uint)hr:X8}" +
+            (lost ? $" (device removed reason 0x{(uint)PollDeviceLost():X8})" : ""));
+    }
+
     // noWait: Present with DXGI_PRESENT_DO_NOT_WAIT (a NON-primary target only - the primary's blocking present is what the
     // pacing is built around): a queue still full refuses the present (LastPresentRefused) instead of blocking the render
     // thread, nothing is queued, and the latency credit stays held.
     internal void Present(D3D12Swapchain target, bool noWait = false)
     {
         PresentTarget(target, noWait);
-        if (!ReferenceEquals(target, _primarySwapchain)) return;
+        if (PollDeviceLost() != 0 || !ReferenceEquals(target, _primarySwapchain)) return;
         if (_popupBuildPending) BuildPendingPopups();
         if (_popupUpkeepPending) ServicePopupUpkeep();   // the prewarm's build and a released popup's resources: after the owner's present, never before it
     }
@@ -3651,7 +3718,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         // Reset BEFORE the Disposed early-out: a dead target must never replay the previous call's refusal (the host would keep
         // the frame owed, and the shared render thread ticking, to retry a swapchain that is gone).
         target.Frame.LastPresentRefused = false;
-        if (target.Disposed) return;
+        if (target.Disposed || PollDeviceLost() != 0) return;
         // A popup frame deferred at submit (DeferPopupSubmit) recorded nothing: there is nothing to flip, and no credit to spend.
         if (target.SubmitDeferred) { target.SubmitDeferred = false; return; }
         if (target.BuildPending || target.BuildFailed) return;   // never built: nothing to present
@@ -3663,7 +3730,11 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         // swapchain presents — deferred out of the UI-thread InitSwapChain so DComp is owned by the thread that Presents.
         if (target.Composited && target.DcompBindPending) BindDComp(target);
         // --fg backdrop-plane: the plane's copied buffer (the composite's list already executed) presents first, on every path
-        if (_planePresentPending && ReferenceEquals(target, _primarySwapchain)) PlanePresent();
+        if (_planePresentPending && ReferenceEquals(target, _primarySwapchain))
+        {
+            PlanePresent();
+            if (PollDeviceLost() != 0) return;
+        }
         target.Frame.LastPresentStoodDown = false;
         target.Frame.LastPresentRefused = false;
         target.Frame.LastPresentHeld = false;
@@ -3706,9 +3777,8 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             if ((int)test == DxgiStatusOccluded) { StandDownPresent(target.Frame); return; }
             if ((int)test < 0)
             {
-                uint reason = ((uint)test == 0x887A0005u || (uint)test == 0x887A0007u) ? (uint)_device->GetDeviceRemovedReason() : 0u;
-                if (_signalDeviceLostInsteadOfThrow) { System.Threading.Volatile.Write(ref _deviceLostReason, reason != 0u ? (int)reason : (int)(uint)test); return; }
-                throw new InvalidOperationException($"Present(TEST) failed: 0x{(uint)test:X8}" + (reason != 0u ? $" (device removed reason 0x{reason:X8})" : ""));
+                HandlePresentFailure((int)test, "Present(TEST)");
+                return;
             }
             target.Frame.OccludedLatched = false;   // S_OK (or other success) — window is showable again; fall through to a real Present
         }
@@ -3804,13 +3874,8 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         }
         if ((int)pr < 0)
         {
-            // Surface GetDeviceRemovedReason on a device-removed/reset so a GPU fault names its cause instead of a bare
-            // 0x887A0005 (the empirical probe for the popup-swapchain path).
-            uint reason = ((uint)pr == 0x887A0005u || (uint)pr == 0x887A0007u) ? (uint)_device->GetDeviceRemovedReason() : 0u;
-            // Step 4 (async): record the loss + bail instead of throwing on the render thread (unobserved bg exception =
-            // process death). The UI's recover gate polls PollDeviceLost and drives RecoverDevice. Non-async: unchanged throw.
-            if (_signalDeviceLostInsteadOfThrow) { System.Threading.Volatile.Write(ref _deviceLostReason, reason != 0u ? (int)reason : (int)(uint)pr); return; }
-            throw new InvalidOperationException($"Present failed: 0x{(uint)pr:X8}" + (reason != 0u ? $" (device removed reason 0x{reason:X8})" : ""));
+            HandlePresentFailure((int)pr, "Present");
+            return;
         }
         // F101: a settle hint armed for this present is NOT flushed here any more. The host commits the frame's video
         // placement right after Present returns, and a DwmFlush in between composed the new hole over the OLD video rect (one
@@ -4699,7 +4764,12 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         int want = Math.Clamp(depth, (int)InitialPresentQueueDepth, (int)MaxPresentQueueDepth);
         if (want == Volatile.Read(ref _presentQueueDepth)) return want;
         if (_primarySwapchain is not { } sc || sc.Disposed || sc.SwapChain == null) return Volatile.Read(ref _presentQueueDepth);
-        if (sc.SwapChain->SetMaximumFrameLatency((uint)want) < 0) return Volatile.Read(ref _presentQueueDepth);
+        int hr = (int)sc.SwapChain->SetMaximumFrameLatency((uint)want);
+        if (hr < 0)
+        {
+            NoteDeviceLossResult(hr, "SetMaximumFrameLatency");
+            return Volatile.Read(ref _presentQueueDepth);
+        }
         Volatile.Write(ref _presentQueueDepth, want);
         return want;
     }
@@ -4717,7 +4787,12 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         int have = Volatile.Read(ref sc.PresentQueueDepth);
         int want = Math.Clamp(depth, (int)InitialPresentQueueDepth, (int)MaxPresentQueueDepth);
         if (want == have || sc.Disposed || sc.SwapChain == null) return have;
-        if (sc.SwapChain->SetMaximumFrameLatency((uint)want) < 0) return have;
+        int hr = (int)sc.SwapChain->SetMaximumFrameLatency((uint)want);
+        if (hr < 0)
+        {
+            NoteDeviceLossResult(hr, "SetMaximumFrameLatency");
+            return have;
+        }
         Volatile.Write(ref sc.PresentQueueDepth, want);
         return want;
     }
@@ -5360,11 +5435,19 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     /// <summary>The source size the compositor shows of the back buffers (IDXGISwapChain2.SetSourceSize). False when the swap chain
     /// refuses it: the target is marked <see cref="D3D12Swapchain.SourceSizeUnsupported"/>, and from then on its buffers follow the
     /// window exactly (no headroom, no Reserve).</summary>
-    private static bool TrySetSourceSize(D3D12Swapchain target, uint w, uint h)
+    private bool TrySetSourceSize(D3D12Swapchain target, uint w, uint h)
     {
         if (target.SourceSizeUnsupported) return false;
         int hr = (int)target.SwapChain->SetSourceSize(w, h);
         if (hr >= 0) return true;
+        // A lost device refuses every call, which says nothing about this swap chain: the latch would outlive the recovery
+        // (it rebuilds the target in place) and cost the window its live-resize headroom for the rest of the run.
+        if (NoteDeviceLossResult(hr, "SetSourceSize") || NoteIfDeviceLost())
+        {
+            target.W = w;
+            target.H = h;
+            ThrowFailed(hr, "SetSourceSize");
+        }
         target.SourceSizeUnsupported = true;
         Diag.Line($"[window.resize] SetSourceSize({w}x{h}) on {target.BufW}x{target.BufH} buffers failed: 0x{(uint)hr:X8} target={target.Ordinal}; its buffers follow the window exactly from now on");
         return false;
@@ -5375,7 +5458,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     /// source/buffer, so the content stays 1:1 in the window; identity again at exact buffers. Applied with the next Present, so the
     /// frame and its scale reach DWM together. An HWND swapchain presents its source region 1:1 (DXGI_SCALING_STRETCH to the
     /// client area, which is that size) and takes no matrix.</summary>
-    private static void ApplySourceScale(D3D12Swapchain target)
+    private void ApplySourceScale(D3D12Swapchain target)
     {
         if (!target.Composited || target.BufW == 0 || target.BufH == 0) return;
         DXGI_MATRIX_3X2_F m = default;
@@ -5434,7 +5517,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             }
         }
         const uint E_OUTOFMEMORY_HR = 0x8007000E;
-        HRESULT hr = target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
+        HRESULT hr = ResizeTargetBuffers(target, bw, bh);
         uint firstHr = (uint)(int)hr;
         int attempts = 1;
         while ((uint)(int)hr == E_OUTOFMEMORY_HR && attempts <= ReallocOomRetries)
@@ -5442,7 +5525,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             WaitForGpu();
             _ = DwmFlush();
             bw = w; bh = h;   // ask for the least
-            hr = target.SwapChain->ResizeBuffers(FRAME_COUNT, bw, bh, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags);
+            hr = ResizeTargetBuffers(target, bw, bh);
             attempts++;
         }
         if (firstHr == E_OUTOFMEMORY_HR) LogFailedRealloc(target, w, h, firstHr, attempts, recovered: (int)hr >= 0);
@@ -5451,6 +5534,8 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             InjectDeviceLost();   // a swapchain with no buffers: the recovery path rebuilds it (and everything else) from scratch
             NoteIfDeviceLost();
         }
+        // Recovery uses the retained size, including for a popup whose first resize from 1x1 failed halfway through.
+        target.W = w; target.H = h;
         Check(hr, "ResizeBuffers");
         target.BufW = bw; target.BufH = bh;
         target.ReallocCount++;
@@ -5459,11 +5544,10 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         // that refuses the source size gets buffers of the window's size after all (and keeps exact buffers from then on).
         if ((bw != w || bh != h) && !TrySetSourceSize(target, w, h))
         {
-            Check(target.SwapChain->ResizeBuffers(FRAME_COUNT, w, h, DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, target.SwapChainFlags), "ResizeBuffers");
+            Check(ResizeTargetBuffers(target, w, h), "ResizeBuffers");
             target.BufW = w; target.BufH = h;
             target.ReallocCount++;
         }
-        target.W = w; target.H = h;
         CreateRtvs(target);
         ApplySourceScale(target);   // a composition swap chain's counter-scale for the new buffers (identity at exact buffers)
         target.NoteBufferState();
@@ -5601,8 +5685,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     }
 
     // Step 4 (async): rebuild the lost device. Render-confined (this is the SOLE ComPtr owner; the UI is parked/blocking).
-    // Mirrors Dispose's teardown MINUS the leading WaitForGpu (the dead fence never completes — canon §9.2) and MINUS the
-    // swapchain-object removal (we recreate them in place), then re-runs the ctor's init sequence. All GPU state is
+    // Mirrors Dispose's teardown, keeping the swapchain objects to recreate them in place. All GPU state is
     // CPU-reconstructible: PSOs recompile from embedded HLSL, the glyph atlas re-rasterizes on demand, and resident images
     // re-decode via ImageCache.ReRealizeAllResident (the UI calls it on the recover-done frame).
     public void RecoverDevice()
@@ -5628,6 +5711,9 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
 
     private void RecoverDeviceCore()
     {
+        // A swap-chain failure can request recovery while the D3D12 queue is still running. Retire that work before
+        // releasing resources. The teardown drain exits immediately for native removal or a removed fence.
+        DrainForTeardown(_fenceValue + 1, signal: true);
         ReleasePopupPoolForRecovery();
         // 1. Release every swapchain's GPU resources but KEEP the D3D12Swapchain objects (their W/H/Hwnd/Composited/etc.
         //    survive for re-init); reset Disposed since we are recreating, not tearing down. A PARKED popup and one still
@@ -5646,7 +5732,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             _swapchains[i].Disposed = false;
         }
         ReleaseBackdropPlane();   // --fg backdrop-plane: its visual / swapchain belong to the dying DComp device and queue
-        // 2. Release device-level ComPtrs + pipelines (null the pipe fields so EnsurePipelines re-runs). NO WaitForGpu.
+        // 2. Release device-level ComPtrs + pipelines (null the pipe fields so EnsurePipelines re-runs).
         ReleaseGpuTimingResources();
         ReleaseFrameDissolveResources();   // E2: a frozen window's snapshot died with the device; its thaw presents the frame as it is
         // Stencil DSVs are per-target now (CANDIDATE FIX, INCIDENT 2026-09) — step 1's ReleaseSwapchainResources loop
@@ -5803,11 +5889,17 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
 
     private readonly struct NativeTeardownFence(D3D12Device device) : IGpuTeardownFence
     {
-        public bool IsRemoved() => device.NoteIfDeviceLost();
+        public bool IsRemoved()
+        {
+            int reason = (int)device._device->GetDeviceRemovedReason();
+            if (reason == 0) return false;
+            device.RecordDeviceLoss(reason);
+            return true;
+        }
         public ulong CompletedValue() => global::FluentGpu.Interop.Generated.ID3D12FenceVtbl.GetCompletedValue(device._fence);
         public void RecordRemoval(int reason)
         {
-            if (!device.NoteIfDeviceLost()) System.Threading.Volatile.Write(ref device._deviceLostReason, reason);
+            device.RecordDeviceLoss(reason);
         }
         public int Signal(ulong value)
         {
