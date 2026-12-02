@@ -537,6 +537,10 @@ public record struct ScrollState
     public bool  MeasureAll;              // VirtualListEl.MeasureAll: the realized window is every item (bounded by ItemCount)
     public float ItemClipTopInset;         // viewport-space top clip for recyclable items; NaN = disabled
     public float ItemClipTopFadeBand;      // top alpha feather for recyclable items; 0 = disabled
+    // Viewport-frame top of the first recyclable item at offset 0 (the content's top padding + OffsetOf(prefix)), written by
+    // the virtual arrange. The feather ramps in with how far that item has passed under ItemClipTopInset
+    // (SliceRecorder.ItemBandFade), so a first row resting right under pinned chrome is never dimmed.
+    public double ItemBandTop;
     // SizeMode.FlowReveal: DIP the realize window reaches past the viewport bottom while reveals in this (vertical)
     // viewport present less than they lay out — the rows they pull up into view. Monotone over a reveal's flight, so the
     // rows realize once on its seed frame (AnimEngine.PropagateFlowReveals writes it; 0 at rest; UI-side only).

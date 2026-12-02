@@ -2029,6 +2029,7 @@ public sealed partial class FlexLayout
 
         ref ScrollState scw = ref _scene.ScrollRef(node);
         scw.WindowOrigin = origin;
+        scw.ItemBandTop = padT + ext.OffsetOf(Math.Clamp(sc.PersistentPrefixCount, 0, sc.ItemCount));
         ScrollContentPose.CoverageOf(ext, sc.PersistentPrefixCount, sc.FirstRealized, sc.LastRealized, out scw.CoverStart, out scw.CoverEnd);
         if (shift != 0.0)
         {
