@@ -69,7 +69,8 @@ public sealed partial class AppHost
     /// an offset moved.</summary>
     private bool AnchorScrolls()
     {
-        if (_scrollAnchors.Count == 0 && !AnyAnchoringScroller()) { _freshHolds.Clear(); return false; }
+        var boundaries = _scene.ScrollAnchorBoundaries;
+        if (_scrollAnchors.Count == 0 && !AnyAnchoringScroller()) { _freshHolds.Clear(); boundaries.Clear(); return false; }
         bool shifted = false;
         for (int i = 0; i < _scrollNodes.Count; i++)
         {
@@ -97,9 +98,9 @@ public sealed partial class AppHost
             // was laid out afresh in the new form, so the places in it say nothing of where the page went. (A WinUI capped card going from eight
             // columns to six at a tier commit pushed its title 75 down under a taller cover, and the page was shifted 75 at once to hold the title.)
             var steps = _scene.StructureChanged;
-            if (steps.Count > 0)
+            if (steps.Count > 0 || boundaries.Count > 0)
                 for (int q = 0; q < k; q++)
-                    if (steps.Contains(a.Chain[q])) { k = q; break; }
+                    if (boundaries.Contains(a.Chain[q]) || steps.Contains(a.Chain[q])) { k = q; break; }
             if (!TopInContent(a.Chain[k], content, out float top)) continue;
             float moved = top - a.Tops[k];
             float viewportMoved = _scene.AbsoluteRect(node).Y - a.ViewportY;
@@ -129,6 +130,7 @@ public sealed partial class AppHost
             }
         }
         _freshHolds.Clear();
+        boundaries.Clear();
         if (shifted) SyncScrollPlansMidFrame();   // the shifted offsets show (and pose the content) on this frame
         for (int i = 0; i < _scrollNodes.Count; i++)
         {

@@ -3,6 +3,7 @@ using FluentGpu.Dsl;
 using FluentGpu.Foundation;
 using FluentGpu.Hooks;
 using FluentGpu.Localization;
+using FluentGpu.Scene;
 using FluentGpu.Scroll.Runtime;
 using FluentGpu.Signals;
 
@@ -10,7 +11,7 @@ namespace FluentGpu.Controls;
 
 /// <summary>How a <see cref="TabStrip"/> draws itself. <see cref="Chrome"/> is the MUX TabView rail grammar (plates,
 /// selected flare, separators, the bottom rail). <see cref="Text"/> is the text-first strip a merged title-bar row
-/// wants: no plate, no rail, no separators — weight + opacity carry selection, and one strip-owned sliding underline
+/// uses a text-only strip without plates or a rail. Label weight and an underline on the selected tab
 /// marks it. Mount-time (a component's plain fields freeze at mount), so a strip never switches modes in place.</summary>
 public enum TabStripAppearance : byte { Chrome, Text }
 
@@ -114,7 +115,7 @@ public sealed record TabStripHost(IReadSignal<float> LaneWidth, Prop<float> RowH
 public sealed class TabStrip : Component
 {
     public const string PartRoot = "Root";
-    /// <summary>Text appearance only: the sliding selection underline. Owned: nothing (pure styling).</summary>
+    /// <summary>Text appearance only: the selected tab's underline. Owned: nothing (pure styling).</summary>
     public const string PartSelectionIndicator = "SelectionIndicator";
     public const string PartTabItem = "TabItem";
     public const string PartTabLabel = "TabLabel";
@@ -165,7 +166,7 @@ public sealed class TabStrip : Component
     public TabStripAppearance Appearance = TabStripAppearance.Chrome;
     /// <summary>Text appearance: the tab label point size (the hit rect stays 32 DIP tall regardless).</summary>
     public float TextFontSize = 14f;
-    /// <summary>Text appearance: the sliding underline's ink. A Prop (like <see cref="SelectedFill"/>) so the default is
+    /// <summary>Text appearance: the selected underline's ink. A Prop (like <see cref="SelectedFill"/>) so the default is
     /// a LIVE semantic thunk and a theme switch repaints it in place — the same idiom NavigationView's selection pill
     /// uses (<c>Tok.AccentDefault</c>).</summary>
     public Prop<ColorF> IndicatorFill = Prop.Of(static () => Tok.AccentDefault);
@@ -184,36 +185,15 @@ public sealed class TabStrip : Component
     /// <summary>The host row a <see cref="TabStrip"/> reads when <see cref="Host"/> is unset (see <see cref="TabStripHost"/>).</summary>
     public static readonly Context<TabStripHost?> HostContext = new(null);
 
-    /// <summary>Text appearance: the selected tab's strip-local x (X) and width (Y), handed to the underline through
-    /// context — the NavigationView <c>IndicatorTarget</c> idiom, so the indicator retargets its springs without the
-    /// strip writing a signal mid-render (a backwards write).</summary>
-    internal static readonly Context<Point2> IndicatorTarget = new(default);
-
     // Text appearance geometry.
     const float TextTabPadX = 12f;        // label inset — also the underline's inset, so the bar tracks the TEXT
     internal const float TextTabHeight = 32f;   // the hit rect, independent of TextFontSize
     const float IndicatorThickness = 2f;
-    const float IndicatorMinWidth = 8f;
     /// <summary>A pinned text-strip cell: icon-only, so it is sized like a chip rather than by its (suppressed) label.</summary>
     internal const float PinnedTabWidth = 36f;
 
-    /// <summary>Text appearance: the strip-local y of a tab plate's BOTTOM edge — where the selection underline has to
-    /// sit. The tab row is <see cref="TitleBar.ExpandedHeight"/> tall with <c>AlignItems=Center</c>, so a
-    /// <see cref="TextTabHeight"/> plate spans [(H−h)/2, (H+h)/2] and its bottom is (H+h)/2 = 40 in the stock 48-DIP
-    /// row. Derived, never a literal: the underline must follow the plate if either metric is ever re-tuned.
-    /// <para>The indicator used to hang off the strip's own bottom (a 48-tall host with <c>AlignItems=End</c>), which
-    /// floated it 6 DIP BELOW the tab it marks — reading as a rule under the whole bar rather than as that tab's
-    /// underline.</para></summary>
-    internal const float TextTabBaseline = (TitleBar.ExpandedHeight + TextTabHeight) * 0.5f;
-
-    // Text appearance: the selected tab's laid-out rect, harvested per tab through Element.OnBoundsChanged (local to
-    // the strip's row, which is the underline's own coordinate space). Plain arrays because the component instance
-    // outlives every render; the paired handlers are cached so a re-render installs the SAME delegate (an install is a
-    // redelivery, and a fresh closure each render would redeliver every frame).
-    float[] _tabX = [];
-    float[] _tabW = [];
-    Action<RectF>[] _tabBounds = [];
     NodeHandle[] _tabNodes = [];
+    NodeHandle _textTabRow;
     NodeHandle _scrollViewport;
     readonly Signal<TabStripScrollMetrics> _scrollMetrics = new(default);
     readonly ScrollHandle _tabScroll = new();   // the strip viewport's handle (ScrollEl.Handle) — metrics + paging
@@ -308,11 +288,6 @@ public sealed class TabStrip : Component
         var hoveredSig = UseSignal(-1);
         int hovered = hoveredSig.Value;
 
-        // Text appearance: bumped from a tab's arranged-bounds edge so the strip re-renders and re-targets the
-        // underline. Read unconditionally (hook order is per-instance-stable either way); nothing bumps it in Chrome.
-        var geomVer = UseSignal(0);
-        _ = geomVer.Value;
-
         void Select(int index)
         {
             if ((uint)index >= (uint)count) return;
@@ -365,28 +340,35 @@ public sealed class TabStrip : Component
             formLayout = formSpec.Resolve(count, lane, ChromeFixedWidth(IsAddTabButtonVisible));
         }
         bool chromeScrolls = formed && formLayout.Scrolls;
+        bool textScrolls = Appearance == TabStripAppearance.Text && OverflowMode == TabStripOverflowMode.Scroll;
+        var selectedItem = (uint)selected < (uint)count ? items[selected] : null;
 
         UseLayoutEffect(() =>
         {
-            if (!((Appearance == TabStripAppearance.Text && OverflowMode == TabStripOverflowMode.Scroll) || chromeScrolls)
-                || (uint)selected >= (uint)_tabNodes.Length || _scrollViewport.IsNull) return;
-            var node = _tabNodes[selected];
             var scene = Context.Scene;
-            if (node.IsNull || scene is null || !scene.IsLive(node) || !scene.HasScroll(_scrollViewport)) return;
-            var content = scene.ScrollRef(_scrollViewport).ContentNode;
+            if ((!textScrolls && !chromeScrolls) || (uint)selected >= (uint)count || scene is null
+                || _scrollViewport.IsNull || !scene.HasScroll(_scrollViewport)) return;
+            var node = textScrolls ? TextTabNode(scene, items, selected)
+                : (uint)selected < (uint)_tabNodes.Length ? _tabNodes[selected] : default;
+            if (node.IsNull || !scene.IsLive(node)) return;
+            ref var scroll = ref scene.ScrollRef(_scrollViewport);
+            var content = scroll.ContentNode;
             if (content.IsNull || !scene.IsLive(content)) return;
-            float x = scene.AbsoluteLayoutRect(node).X - scene.AbsoluteLayoutRect(content).X;   // content-space position
-            _tabScroll.BringIntoView(x, scene.Bounds(node).W, float.NaN,
-                _scrollSelectionSeeded && !Motion.ReducedMotion ? ScrollMove.Glide : ScrollMove.Immediate, Spacing.S);
+            var rect = scene.AbsoluteLayoutRect(node);
+            float x = rect.X - scene.AbsoluteLayoutRect(content).X;
+            var move = _scrollSelectionSeeded && !Motion.ReducedMotion ? ScrollMove.Glide : ScrollMove.Immediate;
             _scrollSelectionSeeded = true;
-        }, DepKey.From(HashCode.Combine(selected, count, OverflowMode, chromeScrolls)));
+            if (textScrolls && x >= scroll.OffsetX - 0.5 && x + rect.W <= scroll.OffsetX + scroll.ViewportW + 0.5)
+                return;
+            _tabScroll.BringIntoView(x, rect.W, float.NaN, move, Spacing.S);
+        }, DepKey.From(HashCode.Combine(selected, count, selectedItem?.Key, textScrolls ? selectedItem?.Header : null, OverflowMode, chromeScrolls)));
 
         if (Appearance == TabStripAppearance.Text)
-            return RenderText(items, count, selected, hovered, hoveredSig, geomVer, menuOverlay, Select, Close, Add,
+            return RenderText(items, count, selected, hovered, hoveredSig, menuOverlay, Select, Close, Add,
                               addMounted, addRevealed);
 
         if (formed)
-            return RenderChromeForm(items, count, selected, hovered, hoveredSig, geomVer, menuOverlay, Select, Close, Add,
+            return RenderChromeForm(items, count, selected, hovered, hoveredSig, menuOverlay, Select, Close, Add,
                                     formSpec, formLayout, host);
 
         int tail = IsAddTabButtonVisible ? 1 : 0;
@@ -748,10 +730,10 @@ public sealed class TabStrip : Component
     internal static float ChromeFixedWidth(bool addButton) => 8f + 6f + 5f + (addButton ? 35f : 0f);
 
     Element RenderChromeForm(IReadOnlyList<TabViewItem> items, int count, int selected, int hovered, Signal<int> hoveredSig,
-                             Signal<int> geomVer, IOverlayService menuOverlay, Action<int> select, Action<int> close,
+                             IOverlayService menuOverlay, Action<int> select, Action<int> close,
                              Action add, TabStripForm spec, TabStripFormLayout form, TabStripHost? host)
     {
-        EnsureTabGeometry(count, geomVer);   // sizes _tabNodes (the scroll-into-view target)
+        if (_tabNodes.Length != count) Array.Resize(ref _tabNodes, count);
         float rowH = host is { } h ? MathF.Max(1f, h.RowHeight.Current()) : TitleBar.ExpandedHeight;
 
         var tabs = new Element[count + 1];
@@ -827,8 +809,8 @@ public sealed class TabStrip : Component
 
     // ── Text appearance ───────────────────────────────────────────────────────────────────────────────────────────
     //  No plate, no flare, no separators, no rail: a tab IS its label. Selection reads as weight + the PRIMARY text
-    //  token; an unselected tab is the theme's SECONDARY text token and ramps to primary under the pointer. One
-    //  strip-owned underline slides between tabs.
+    //  token; an unselected tab is the theme's SECONDARY text token and ramps to primary under the pointer.
+    //  The selected tab carries its own underline through reflow.
     //
     //  WHY TOKENS AND NOT OPACITY. The strip used to express de-selection as `Opacity = 0.6` on the tab plate (ramping
     //  to 0.85 on hover), which is a different thing that happens to look similar: an alpha multiplier over the whole
@@ -843,35 +825,21 @@ public sealed class TabStrip : Component
     //  with the nearest interactive ancestor's HoverT (SceneRecorder.ResolveTextColorCore), and the plate IS that
     //  ancestor — so it eases in and back out on its own, with no per-tab state machine.
 
-    /// <summary>Size the per-tab geometry mirror + its CACHED bounds handlers to the current tab count. The handlers are
-    /// equality-gated (no signal write when a re-arrange produced the same rect), so a redelivery is free.</summary>
-    void EnsureTabGeometry(int count, Signal<int> geomVer)
+    // Read the arranged row after reconcile. An indexed handle recorded at mount can still name the old tab
+    // after a keyed close or reorder.
+    NodeHandle TextTabNode(SceneStore scene, IReadOnlyList<TabViewItem> items, int selected)
     {
-        if (_tabBounds.Length == count) return;
-        Array.Resize(ref _tabX, count);
-        Array.Resize(ref _tabW, count);
-        Array.Resize(ref _tabNodes, count);
-        var handlers = new Action<RectF>[count];
-        for (int i = 0; i < count; i++)
-        {
-            int index = i;
-            handlers[i] = r =>
-            {
-                if (_tabX[index] == r.X && _tabW[index] == r.W) return;
-                _tabX[index] = r.X;
-                _tabW[index] = r.W;
-                geomVer.Value++;      // written during layout ⇒ the strip re-renders NEXT frame (never re-entrant)
-            };
-        }
-        _tabBounds = handlers;
+        if (_textTabRow.IsNull || !scene.IsLive(_textTabRow)) return default;
+        int skip = selected + (!items[selected].IsPinned && items[0].IsPinned ? 1 : 0);
+        var node = scene.FirstChild(_textTabRow);
+        for (int i = 0; i < skip && !node.IsNull; i++) node = scene.NextSibling(node);
+        return node;
     }
 
     Element RenderText(IReadOnlyList<TabViewItem> items, int count, int selected, int hovered,
-                       Signal<int> hoveredSig, Signal<int> geomVer, IOverlayService menuOverlay,
+                       Signal<int> hoveredSig, IOverlayService menuOverlay,
                        Action<int> select, Action<int> close, Action add, bool addMounted, bool addRevealed)
     {
-        EnsureTabGeometry(count, geomVer);
-
         bool scrolling = OverflowMode == TabStripOverflowMode.Scroll;
         // Pinned cells form an icon-only prefix. A hairline after the last one is what tells the eye the two runs are
         // different KINDS of tab rather than one row where some labels failed to render.
@@ -907,8 +875,6 @@ public sealed class TabStrip : Component
                 HitTestVisible = false,
             };
 
-        // The tab row and indicator share content space. In Scroll mode this WHOLE stack is translated by the engine,
-        // so the underline follows the selected tab without subtracting the viewport offset in app code.
         var row = new BoxEl
         {
             Direction = 0,
@@ -917,45 +883,18 @@ public sealed class TabStrip : Component
             Shrink = scrolling ? 0f : 1f,
             JustifySelf = FlexAlign.Start,
             AlignSelf = FlexAlign.Stretch,
+            OnRealized = h => _textTabRow = h,
             Children = tabs,
-        };
-
-        // The underline target, in the ROW's coordinate space — which is also the ZStack's, since the row is a
-        // stack child at the origin. Inset by the label padding so the bar tracks the TEXT, not the hit rect.
-        // A PINNED cell has no text to track and is only PinnedTabWidth wide, so the label inset would park a stub off
-        // to its left; its selection is carried by the chip plate instead and the bar stays out of the way.
-        float ux = 0f, uw = 0f;
-        if ((uint)selected < (uint)_tabW.Length && _tabW[selected] > 0f
-            && !((uint)selected < (uint)count && items[selected].IsPinned))
-        {
-            ux = _tabX[selected] + TextTabPadX;
-            uw = MathF.Max(_tabW[selected] - 2f * TextTabPadX, IndicatorMinWidth);
-        }
-
-        var stack = new BoxEl
-        {
-            ZStack = true,
-            Height = TitleBar.ExpandedHeight,
-            Shrink = scrolling ? 0f : 1f,
-            Justify = FlexJustify.Start,
-            Children =
-            [
-                row,
-                // Strip-owned, hit-test invisible, and OUT of the row — so it can never disturb tab layout. Its own
-                // box always ends inside the selected tab, so it can never widen the ZStack's hug either.
-                Ctx.Provide(IndicatorTarget, new Point2(ux, uw),
-                    Embed.Comp(() => new TabTextIndicator { Fill = IndicatorFill, Parts = Parts })),
-            ],
         };
 
         if (!scrolling)
         {
-            BoxEl compressed = stack;
+            BoxEl compressed = row;
             if (addMounted)
                 compressed = new BoxEl
                 {
                     Direction = 0, Height = TitleBar.ExpandedHeight, AlignItems = FlexAlign.Center, Shrink = 1f,
-                    Children = [stack, TextAddButton(add, addRevealed, hoveredSig)],
+                    Children = [row, TextAddButton(add, addRevealed, hoveredSig)],
                 };
             return Parts.Apply(PartRoot, compressed) with { Children = compressed.Children };
         }
@@ -977,7 +916,7 @@ public sealed class TabStrip : Component
             Height = TitleBar.ExpandedHeight,
             SuppressScrollBar = true,
             AutoEdgeFade = true,
-            Content = stack,
+            Content = row,
             Handle = _tabScroll,
             OnRealized = h => _scrollViewport = h,
         };
@@ -1089,7 +1028,14 @@ public sealed class TabStrip : Component
         //   • it stays a DESCENDANT of the interactive plate. As a sibling it would steal hover from the plate, firing
         //     the plate's OnPointerExit → hovered=-1 → the × un-hovers → mount/unmount flicker on approach.
         // It is mounted whenever the tab is closable and only fades/disarms, so hover never remounts anything.
-        var layers = new List<Element>(2) { contentRow };
+        var layers = new List<Element>(3) { contentRow };
+        if (selected && !item.IsPinned)
+            layers.Add(Parts.Apply(PartSelectionIndicator, new BoxEl
+            {
+                Key = "tab-selection-indicator",
+                AlignSelf = FlexAlign.End, JustifySelf = FlexAlign.Stretch,
+                Height = IndicatorThickness, Fill = IndicatorFill, HitTestVisible = false,
+            }));
         if (closable)
         {
             // OPAQUE plate: it sits on live text, and a subtle wash would leave label strokes showing through the glyph.
@@ -1176,10 +1122,7 @@ public sealed class TabStrip : Component
         if (item.ContextMenu is { } menu) plate = plate.WithContextMenu(menuOverlay, menu);
         Element plateContent = item.IsPinned ? ToolTip.Wrap(plate, item.Header) : plate;
 
-        // Content-hug between the MinTabWidth floor and the MaxTabWidth cap (no fixed Width — that is the Chrome
-        // grammar). OnBoundsChanged on the WRAPPER is what feeds the underline. Its width EASES when the hug changes (a
-        // host's cap moving at a tier crossing, a title that changes length) through real layout, as a formed cell does, so the
-        // tabs after it and the underline glide instead of stepping.
+        // The tab width eases through layout. The selected underline rides inside the tab with its label.
         return new BoxEl
         {
             Key = item.Key ?? "tab#" + index,
@@ -1192,8 +1135,6 @@ public sealed class TabStrip : Component
             Height = TextTabHeight,
             Shrink = OverflowMode == TabStripOverflowMode.Scroll ? 0f : 1f,
             DropTarget = item.DropTarget,
-            OnBoundsChanged = (uint)index < (uint)_tabBounds.Length ? _tabBounds[index] : null,
-            OnRealized = h => _tabNodes[index] = h,
             Children = [plateContent],
         };
     }
@@ -1265,99 +1206,6 @@ public sealed class TabStrip : Component
                 Rail(lineMargin: followsSelected ? new Edges4(4f, 0f, 0f, 0f) : default),
                 applied,
             ],
-        };
-    }
-}
-
-/// <summary>
-/// The Text-appearance strip's sliding selection underline. The target (strip-local x + width) rides a CONTEXT value —
-/// the NavigationView <c>NavIndicator</c> idiom — so retargeting costs the parent no signal write mid-render.
-///
-/// <para><b>Layout is the resting state; the springs animate only the DELTA (FLIP).</b> A window resize CANCELS every
-/// in-flight structural track by design — <c>AnimScheduler.SnapStructuralToLayout</c>/<c>CancelStructuralAll</c> collapse
-/// TranslateX/ScaleX straight to the final bounds (docs/design/subsystems/gpu-renderer.md §window-resize snap, whose
-/// damage accumulator has rules built around that cancellation; docs/plans/butter-smooth-resize-v2.md:263 "FLIP capture
-/// is skipped when `resized` — resizes snap by design"). That is NOT a bug to work around: it means an indicator whose
-/// POSITION lives in the anim channel collapses to the strip origin on the first resize and stays there (observed).
-/// So the bar's x/width are pure layout truth (Margin.Left/Width, re-derived from the selected tab's arranged rect in
-/// every state — selection change, tab close, reorder, resize), and the springs carry only the leftover offset/scale
-/// from the PREVIOUS laid-out position, decaying to identity. Cancel them at any instant and the bar is already exactly
-/// under the selected tab.</para>
-///
-/// <para><b>Hug safety:</b> the strip root is a ZStack, which measures to its widest child — but this host's desired
-/// width is the indicator's right edge, which is always inside the selected tab and therefore inside the row. It can
-/// never widen the strip's hug (and so never inflate the TitleBarHit.Client island the title bar reports).</para>
-///
-/// <para><b>Why the bar is a CHILD of the component root, not the root itself:</b> a component anchor mirrors its
-/// child's Width/Height but NOT its Margin (<c>Reconciler.MirrorParticipation</c>), so a root that positions itself
-/// with Margin+Width lands in the wrong slot. The root here keeps a stable, unsized footprint and the animation targets
-/// the inner bar handle (the <c>Expander</c> chevron idiom).</para>
-///
-/// <para><b>Reduced motion:</b> seeded through <c>SeedValue(..., MotionTokenDef)</c> rather than the raw
-/// <c>UseSpring</c> hook — the raw spring path carries no <see cref="ReducedMotionPolicy"/>, so it would slide even
-/// under reduced motion. A token carries the policy and the scheduler snaps at the SEED (reduced-motion-as-a-value:
-/// authoring code never branches on the mutable global).</para>
-/// </summary>
-internal sealed class TabTextIndicator : Component
-{
-    public Prop<ColorF> Fill = Prop.Of(static () => Tok.AccentDefault);
-    public TemplateParts? Parts;
-
-    const float Thickness = 2f;
-
-    // The previous target, for the FLIP delta. Component-local state on an instance that outlives every render.
-    float _prevX, _prevW;
-    bool _seeded;
-    NodeHandle _bar;
-
-    public override Element Render()
-    {
-        Point2 target = UseContext(TabStrip.IndicatorTarget);
-        float x = target.X, w = target.Y;
-        bool visible = w > 0.5f;
-
-        // FLIP: where the bar must appear to come FROM to land on its new laid-out position/size.
-        float fromDx = _seeded && visible ? _prevX - x : 0f;
-        float fromScale = _seeded && visible && _prevW > 0.5f ? _prevW / w : 1f;
-        if (visible) { _prevX = x; _prevW = w; _seeded = true; }
-
-        var motion = MotionTokenDef.SpringOf(MotionSprings.SelectorPill, ReducedMotionPolicy.SnapEnd);
-        UseLayoutEffect(() =>
-        {
-            if (Context.Anim is not { } anim || _bar.IsNull) return;
-            anim.SeedValue(_bar, AnimChannel.TranslateX, 0f, in motion, from: fromDx);
-            anim.SeedValue(_bar, AnimChannel.ScaleX, 1f, in motion, from: fromScale);
-        }, DepKey.From(HashCode.Combine(MathF.Round(x), MathF.Round(w), visible)));
-
-        var bar = new BoxEl
-        {
-            Width = visible ? w : 0f,
-            Height = Thickness,
-            Margin = new Edges4(x, 0f, 0f, 0f),   // pure layout truth — the resize snap lands here
-            TransformOriginX = 0f,                // the FLIP scale pivots on the bar's LEFT edge
-            TransformOriginY = 1f,
-            HitTestVisible = false,
-            Fill = Fill,
-            // State-dependent RESTING opacity (the NavIndicator gotcha): a settled track frees WITHOUT resetting
-            // Opacity, so the static must equal the terminal or a later re-render re-asserts 1f and shows a stale bar.
-            Opacity = visible ? 1f : 0f,
-        };
-        var applied = Parts.Apply(TabStrip.PartSelectionIndicator, bar);
-        applied = applied with { OnRealized = TemplateParts.Chain<NodeHandle>(h => _bar = h, applied.OnRealized) };
-
-        // The unsized, hit-test-invisible host: stable layout participation for the component anchor to mirror.
-        // Its height is the TAB PLATE's baseline, not the strip's — AlignItems=End then parks the bar on the plate's
-        // bottom edge (y = 38..40 in the stock 48-DIP row) instead of the strip's floor (y = 46..48), which left the
-        // underline hanging 6 DIP under the tab it marks. TabStrip.TextTabBaseline derives the number from the row
-        // height and the plate height, so re-tuning either keeps the bar attached.
-        return new BoxEl
-        {
-            Direction = 0,
-            Height = TabStrip.TextTabBaseline,
-            Justify = FlexJustify.Start,
-            AlignItems = FlexAlign.End,
-            HitTestVisible = false,
-            Children = [applied],
         };
     }
 }
