@@ -1469,7 +1469,7 @@ internal sealed partial class SceneRecordingContext
         if (pose == SliceRecorder.PoseKind.Content)
         {
             ref readonly ScrollState vsc = ref scene.ScrollRef(vp);
-            bool hasChrome = vsc.AutoEdgeFade || vsc.EdgeCueConfig != 0;
+            bool hasChrome = vsc.AutoEdgeFade || vsc.EdgeCueConfig != 0 || SliceRecorder.HasItemBandFade(in vsc);
             sl.SetScroll(slot, (int)vp.Raw.Index, vp.Raw.Gen, horizontal, baseOffset, hasChrome,
                 hasChrome ? SliceRecorder.ChromeSig(in vsc, SliceRecorder.ShownOffset(scene, vp, in vsc)) : 0UL);
         }
@@ -3158,6 +3158,7 @@ internal sealed partial class SceneRecordingContext
             childState = childState.WithUnderElevateRoot();
         bool hasItemBand = scene.TryGetVirtualItemBand(
             node, out int itemBandPrefix, out float itemBandTopInset, out float itemBandTopFade);
+        if (hasItemBand) itemBandTopFade = ItemBandFadeNow(scene, node);
         RectF itemBandClip = childClip;
         bool itemBandClipChanged = false;
         if (hasItemBand)
@@ -3896,10 +3897,20 @@ internal sealed partial class SceneRecordingContext
 
     private void MixVirtualItemBand(SceneRecordingSnapshot scene, NodeHandle node, ref ulong h)
     {
-        if (!scene.TryGetVirtualItemBand(node, out int prefix, out float inset, out float fadeBand)) return;
+        if (!scene.TryGetVirtualItemBand(node, out int prefix, out float inset, out _)) return;
         Mix(ref h, (uint)prefix);
         MixFloat(ref h, inset);
-        MixFloat(ref h, fadeBand);
+        MixFloat(ref h, ItemBandFadeNow(scene, node));
+    }
+
+    /// <summary>The item band's feather of the viewport whose content node is <paramref name="content"/>, ramped at the offset its
+    /// chrome draws against (<see cref="SliceRecorder.ItemBandFade"/>).</summary>
+    private static float ItemBandFadeNow(SceneRecordingSnapshot scene, NodeHandle content)
+    {
+        var vp = scene.Parent(content);
+        if (vp.IsNull || !scene.HasScroll(vp)) return 0f;
+        ref readonly ScrollState sc = ref scene.ScrollRef(vp);
+        return SliceRecorder.ItemBandFade(in sc, ShownOffset(scene, vp, in sc));
     }
 
 

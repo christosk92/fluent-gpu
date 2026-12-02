@@ -1302,13 +1302,15 @@ public sealed partial class SliceRecorder
     internal static float ShownOffset(SceneRecordingSnapshot scene, NodeHandle vp, in ScrollState sc)
         => scene.TryGetPosedOffset(vp, out double posed) ? (float)posed : (float)sc.Offset;
 
-    /// <summary>A hash of every OFFSET-DEPENDENT value a viewport's own recorded chrome carries: the auto edge fade's
+    /// <summary>A hash of every OFFSET-DEPENDENT value a viewport's own recorded chrome carries: the item band's ramped feather
+    /// (<see cref="ItemBandFade"/>), the auto edge fade's
     /// per-edge bands and the edge cues' alphas (both ramp over the last 24 DIP at either end and are constant in between).
     /// The thumb position is a composite parameter (the thumb slice), so it is deliberately absent — mid-list, a scroll
     /// never changes this value.</summary>
     internal static ulong ChromeSig(in ScrollState sc, float shown)
     {
         ulong h = 14695981039346656037UL;
+        if (HasItemBandFade(in sc)) h = Mix(h, ItemBandFade(in sc, shown));
         const float runway = 24f;   // SceneRecorder's auto-edge-fade runway and EdgeCueRunwayPx
         if (sc.AutoEdgeFade && sc.AutoEdgeFadeBand > 0.5f)
         {
@@ -1334,6 +1336,24 @@ public sealed partial class SliceRecorder
             h ^= BitConverter.SingleToUInt32Bits(v);
             return h * 1099511628211UL;
         }
+    }
+
+    /// <summary>The runway the recyclable item band's feather ramps in over (the auto edge fade's).</summary>
+    internal const float ItemBandRunway = 24f;
+
+    /// <summary>The viewport declares a recyclable item band with a top feather (<see cref="ScrollState.ItemClipTopFadeBand"/>).</summary>
+    internal static bool HasItemBandFade(in ScrollState sc)
+        => sc.Orientation == 0 && float.IsFinite(sc.ItemClipTopInset) && sc.ItemClipTopFadeBand > 0.5f;
+
+    /// <summary>The item band's top feather as it draws at <paramref name="shown"/>: ramped with how far the first recyclable item
+    /// (<see cref="ScrollState.ItemBandTop"/>) has passed under the band line, 0 while it rests at or below the line (the first row
+    /// right under pinned chrome is not dimmed), the full band once it is <see cref="ItemBandRunway"/> under. Offset-dependent
+    /// only over that runway, so it is part of <see cref="ChromeSig"/>.</summary>
+    internal static float ItemBandFade(in ScrollState sc, float shown)
+    {
+        if (!HasItemBandFade(in sc)) return 0f;
+        double passed = MathF.Max(0f, sc.ItemClipTopInset) - (sc.ItemBandTop - shown);
+        return sc.ItemClipTopFadeBand * (float)Math.Clamp(passed / ItemBandRunway, 0.0, 1.0);
     }
 
     /// <summary>A slice's OWN posed offset (window DIP) relative to how it was recorded — the composite parameter.</summary>
