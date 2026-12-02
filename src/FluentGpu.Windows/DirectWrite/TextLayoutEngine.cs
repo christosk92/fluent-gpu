@@ -216,7 +216,10 @@ public sealed unsafe partial class TextLayoutEngine : IDisposable
     private long KeyOf(ref ReadOnlySpan<char> text, ref string family, ref int weight, float size, float charSpacing, float lineHeight, int stacking,
         int lineBounds, ReadOnlySpan<SpanStyle> spans, StringTable? names, int typography, out uint features, out ReadOnlySpan<SpanKey> spanKeys)
     {
-        if (weight <= 0) weight = 400; else if (weight > 999) weight = 999;   // DWRITE_FONT_WEIGHT range
+        // DWRITE_FONT_WEIGHT range on the NUMERIC part only: the word's style axis (FontWeightWord.ItalicBit, 1024) rides through. Clamping
+        // the whole word turned every italic (300 | 1024 = 1324) into 999, Black upright.
+        int numeric = FontWeightWord.Weight(weight);
+        weight = (numeric <= 0 ? 400 : numeric > 999 ? 999 : numeric) | (weight & FontWeightWord.ItalicBit);
         _registry.SyncBody();
         if (string.IsNullOrEmpty(family)) family = _registry.BodyChain;
         TextCase textCase = TextTypography.CaseOf(typography);
