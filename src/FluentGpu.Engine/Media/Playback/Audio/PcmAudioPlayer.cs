@@ -1994,6 +1994,7 @@ public sealed partial class PcmAudioSession : IMediaSession
     // Control thread: the broadcast processor's knobs as the volatile scalars the RT hands the stage at each block start.
     private void PublishBroadcast(BroadcastProcessor bp)
     {
+        bp.MeterSource = _broadcast;   // this session's stage is the one the meters read
         _broadcastDensity = bp.Density.Peek();
         _broadcastTargetLufs = bp.TargetLufs.Peek();
         _broadcastEmphasis = (int)bp.Emphasis.Peek();

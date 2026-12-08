@@ -117,6 +117,12 @@ public sealed class BroadcastStage : IDspStage
     private double _agcUp, _agcDown, _agcWindow, _agcCeiling;   // dB/s, dB/s, dB, dB
     private float _seedAgcDb;                                // Volatile: control writes, RT reads on a cold start
     private float _agcPublished;                             // Volatile: RT writes each control tick, control reads
+    // The live meters (Volatile: RT writes each control tick / block end, any thread reads through ReadMeters).
+    private readonly float[] _meterBandDb = new float[BandCount];
+    private float _meterHfDb, _meterMix;
+    private long _meterStampMs;                              // Volatile: when the stage last processed a block (TickCount64)
+    /// <summary>Readings older than this (no block processed: paused, stopped, playing elsewhere) read as rest.</summary>
+    private const long MeterStaleMs = 250;
 
     /// <summary>Create the processor for <paramref name="channels"/> interleaved channels at <paramref name="sampleRate"/>. All
     /// coefficients and state are allocated here, once.</summary>
@@ -175,11 +181,20 @@ public sealed class BroadcastStage : IDspStage
     /// restart the AGC from 0 dB.</summary>
     public float AgcGainDb => Volatile.Read(ref _agcPublished);
 
+    /// <summary>ANY THREAD, alloc-free: what the processor is doing right now: the leveling gain, each band's compression, the treble
+    /// limiter and how much of the program is processed. The fields are read one by one (a reading may mix two control ticks). At
+    /// rest (<c>default</c>) once no block has been processed for 250 ms.</summary>
+    public BroadcastMeters ReadMeters() => Environment.TickCount64 - Volatile.Read(ref _meterStampMs) > MeterStaleMs ? default : new(
+        Volatile.Read(ref _agcPublished),
+        Volatile.Read(ref _meterBandDb[0]), Volatile.Read(ref _meterBandDb[1]), Volatile.Read(ref _meterBandDb[2]),
+        Volatile.Read(ref _meterBandDb[3]), Volatile.Read(ref _meterBandDb[4]),
+        Volatile.Read(ref _meterHfDb), Volatile.Read(ref _meterMix));
+
     /// <summary>CONTROL: the AGC gain the wet path starts from the next time it fades in from off (a new session carries the last one).</summary>
     public void SeedAgcDb(float db) => Volatile.Write(ref _seedAgcDb, (float)Math.Clamp(db, AgcMinDb, AgcMaxDb));
 
     /// <summary>RT (block start), alloc-free: the processor's parameters. <paramref name="density"/> 0..1 runs from light (2:1, about
-    /// 2 dB of band gain reduction, no drive into the clipper) to heavy (4:1, about 7 dB, +4 dB of drive); <paramref name="targetLufs"/>
+    /// 2 dB of band gain reduction, +4 dB of drive into the clipper) to heavy (4:1, about 7 dB, +8 dB of drive); <paramref name="targetLufs"/>
     /// is the loudness the processed program is trimmed to. Only a changed value recomputes anything.</summary>
     public void SetParams(bool enabled, float density, float targetLufs, BroadcastEmphasis emphasis)
     {
@@ -225,6 +240,8 @@ public sealed class BroadcastStage : IDspStage
         {
             _mix = 0f;
             _cold = true;
+            Volatile.Write(ref _meterMix, 0f);
+            Volatile.Write(ref _meterStampMs, Environment.TickCount64);
             if (!src.Overlaps(dst, out int offset) || offset != 0) src[..n].CopyTo(dst);
             return frames;
         }
@@ -313,6 +330,8 @@ public sealed class BroadcastStage : IDspStage
         }
 
         if (!_enabled && _mix <= 0f) _cold = true;   // fully faded out (or turned off during the pre-roll): the next enable restarts clean
+        Volatile.Write(ref _meterMix, _mix);
+        Volatile.Write(ref _meterStampMs, Environment.TickCount64);
         return frames;
     }
 
@@ -370,10 +389,12 @@ public sealed class BroadcastStage : IDspStage
             else if (2.0 * over >= KneeDb) gr = -_slope * over;
             else { double t = over + KneeDb * 0.5; gr = -_slope * t * t / (2.0 * KneeDb); }
             _bandStep[b] = (DbToLinear(_makeupDb + gr) - _bandGain[b]) * inv;
+            Volatile.Write(ref _meterBandDb[b], (float)gr);
         }
 
         double hfTarget = _hfEnv > _hfThreshold ? _hfThreshold / _hfEnv : 1.0;
         _hfStep = (hfTarget - _hfGain) * inv;
+        Volatile.Write(ref _meterHfDb, (float)(20.0 * Math.Log10(hfTarget)));
     }
 
     // The wet path from a clean state: filters silent, detectors at rest, the meters assumed on target (no lurch), the gains at

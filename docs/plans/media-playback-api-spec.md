@@ -943,7 +943,8 @@ manual listening pass.
 public interface IAudioEffects            // MF video backend returns an inert null-object in v1
 {
     Equalizer          Equalizer   { get; }
-    BroadcastProcessor Broadcast   { get; }   // Enabled · Density 0..1 · TargetLufs · Emphasis (Eu50 | Us75) — values, no republish
+    BroadcastProcessor Broadcast   { get; }   // Enabled · Density 0..1 · TargetLufs · Emphasis (Eu50 | Us75) — values, no republish;
+                                              // ReadMeters(): live leveling / per-band compression / treble limiting, any thread
     FloatSignal        CrossfadeMs { get; }   // 0 == gapless; N ms == overlap N frames
     Signal<CrossCurve> CrossfadeCurve { get; }// EqualPower (default) | Linear | Auto(correlation-hinted)
     Signal<NormMode>   Normalization { get; } // Off | Track | Album (default Album)

@@ -92,6 +92,23 @@ public enum BroadcastEmphasis : byte
     Us75 = 1,
 }
 
+/// <summary>What the FM broadcast processor is doing right now (<see cref="BroadcastProcessor.ReadMeters"/>): the leveling gain the
+/// AGC applies (dB, either sign), each band's compression (dB, 0 or below: bass under 100 Hz, low mid to 400 Hz, mid to 1.6 kHz,
+/// presence to 6.4 kHz, treble above), the treble limiter's cut on the pre-emphasized top (dB, 0 or below), and how much of the
+/// program is processed (0 dry .. 1 processed: the on/off crossfade). <c>default</c> is the processor at rest.</summary>
+public readonly record struct BroadcastMeters(float LevelingDb, float BassDb, float LowMidDb, float MidDb, float PresenceDb, float TrebleDb,
+    float TrebleLimitDb, float Mix)
+{
+    /// <summary>The compressor bands, low to high.</summary>
+    public const int BandCount = 5;
+
+    /// <summary>Band <paramref name="index"/>'s compression (0 bass .. 4 treble); 0 outside the range.</summary>
+    public float Band(int index) => index switch
+    {
+        0 => BassDb, 1 => LowMidDb, 2 => MidDb, 3 => PresenceDb, 4 => TrebleDb, _ => 0f,
+    };
+}
+
 /// <summary>
 /// The FM broadcast processor's knobs (spec §7.10): the program processed as an FM station does it and heard through a receiver
 /// (AGC, five-band compression, emphasis-domain treble limiting, oversampled clipping, de-emphasis, the 15 kHz pilot low-pass).
@@ -101,6 +118,7 @@ public enum BroadcastEmphasis : byte
 public sealed class BroadcastProcessor
 {
     private int _carriedAgcBits;
+    private BroadcastStage? _meterSource;
 
     /// <summary>Whether the processor is on.</summary>
     public Signal<bool> Enabled { get; } = new(false);
@@ -120,6 +138,17 @@ public sealed class BroadcastProcessor
         get => BitConverter.Int32BitsToSingle(Volatile.Read(ref _carriedAgcBits));
         set => Volatile.Write(ref _carriedAgcBits, BitConverter.SingleToInt32Bits(value));
     }
+
+    /// <summary>The stage of the session that plays now (the session registers it each control tick); null before the first one.</summary>
+    internal BroadcastStage? MeterSource
+    {
+        get => Volatile.Read(ref _meterSource);
+        set => Volatile.Write(ref _meterSource, value);
+    }
+
+    /// <summary>ANY THREAD, alloc-free: the live readings of the processor that plays now, for a meter polled once per frame. At rest
+    /// (<c>default</c>) before any session ran it and while none renders (paused, stopped, playing on another device).</summary>
+    public BroadcastMeters ReadMeters() => MeterSource?.ReadMeters() ?? default;
 }
 
 /// <summary>
