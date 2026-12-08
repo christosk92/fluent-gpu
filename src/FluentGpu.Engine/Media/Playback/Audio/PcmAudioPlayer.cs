@@ -451,6 +451,9 @@ public sealed partial class PcmAudioSession : IMediaSession
     private readonly ParamPlane _plane = new();
     private readonly GainStage _masterGain = new(1f);
     private readonly ChannelStage _masterChannel = new(0f, false);   // balance (spec §7.10) — smoothed, no republish
+    // The FM broadcast processor (spec §7.3/§7.10): session-owned like the balance stage, so its AGC and filter state survive every graph
+    // republish (an EQ edit) and its knobs are values the RT reads at each block start. Zero latency, so it never moves the clock.
+    private readonly BroadcastStage _broadcast;
     private readonly float[] _mixBuf;
 
     private const long PrimaryVoiceId = 1;
@@ -767,6 +770,10 @@ public sealed partial class PcmAudioSession : IMediaSession
     private volatile bool _eqDirty;       // a CmdSetEq could not be admitted (queue full): the next tick re-sends the freshest design
     private bool _rgDirty;                // a CmdSetVoiceGain from a normalization change could not be admitted: the next tick retries
     private volatile float _balanceTarget;   // control writes, the RT applies it to the master ChannelStage at each block start
+    // The broadcast processor's knobs, published by the control reconcile and handed to the stage by the RT at each block start.
+    private volatile bool _broadcastEnabled;
+    private volatile float _broadcastDensity = 0.5f, _broadcastTargetLufs = -14f;
+    private volatile int _broadcastEmphasis;
 
     /// <summary>One EQ design, built OFF the RT thread and published as an immutable value: the band set, its coefficients and the
     /// preamp that keeps the boosted cascade out of the limiter (E-4: −max(0, largest band gain) dB). New voices seed from it.</summary>
@@ -903,6 +910,7 @@ public sealed partial class PcmAudioSession : IMediaSession
         _graph = new AudioGraphHost(format.Channels, format.SampleRate);
         _mixer = new CrossfadeMixer(format.Channels, maxBlock);
         _mixBuf = new float[maxBlock * format.Channels];
+        _broadcast = new BroadcastStage(format.Channels, format.SampleRate);
         _resumeFrames = format.SampleRate / 10;   // F2: the base resume cushion is 100 ms; it doubles per incident and decays after 30 quiet seconds
         // Seek (D3): the 5 ms equal-power pair, built ONCE (a LUT per kind) and shared by every per-command envelope; the jump blend's tail.
         _fade5Frames = Math.Max(1, format.SampleRate / 200);
@@ -1683,6 +1691,7 @@ public sealed partial class PcmAudioSession : IMediaSession
                     _starvedRing = null;
                     _holdNoStop = false;
                     _graph.Live.TerminalLimiter.Reset();   // its ~2 ms lookahead delay line holds pre-reset audio: it must not replay after the reset
+                    _broadcast.ResetFilters();             // its filters ring with pre-reset audio too (the AGC gain is kept)
                     _mixer.ConsumeSeq = 0;
                     _fadeInFloorFrame = long.MinValue;      // a floor in the old frame domain means nothing now
                     _masterTailEnd = long.MinValue;        // the cleared delay line has no tail to flush (and the frame domain restarted)
@@ -1970,6 +1979,9 @@ public sealed partial class PcmAudioSession : IMediaSession
         // (bands, but no preamp): stamp its gain slot now so a boosted EQ is not audible un-attenuated until the next edit.
         var design = DesignEq(effects.Equalizer);
         Volatile.Write(ref _eqDesign, design);
+        // The broadcast processor starts where the last session's AGC was, with this surface's knobs from the first block.
+        _broadcast.SeedAgcDb(effects.Broadcast.CarriedAgcDb);
+        PublishBroadcast(effects.Broadcast);
         lock (_mixerCmdProducerLock)
         {
             long id = ActiveVoiceIdValue;
@@ -1977,6 +1989,15 @@ public sealed partial class PcmAudioSession : IMediaSession
                 && TryEnqueueMixerCmd(new MixerCmd { Kind = CmdSetVoiceGain, Id = id, Linear = design.Preamp * track.Delta, Frames = 0 }, out _))
                 track.Preamp = design.Preamp;
         }
+    }
+
+    // Control thread: the broadcast processor's knobs as the volatile scalars the RT hands the stage at each block start.
+    private void PublishBroadcast(BroadcastProcessor bp)
+    {
+        _broadcastDensity = bp.Density.Peek();
+        _broadcastTargetLufs = bp.TargetLufs.Peek();
+        _broadcastEmphasis = (int)bp.Emphasis.Peek();
+        _broadcastEnabled = bp.Enabled.Peek();
     }
 
     /// <summary>Make this already-bound session the visualizer source again after a replacement rollback.
@@ -2018,6 +2039,10 @@ public sealed partial class PcmAudioSession : IMediaSession
 
         // Balance: the RT reads the target at each block start (a smoothed param written from this thread raced the RT's Advance).
         _balanceTarget = fx.Balance.Peek();
+
+        // The broadcast processor: its knobs are values (no republish); while it runs, its AGC gain is carried for the next session.
+        PublishBroadcast(fx.Broadcast);
+        if (_broadcastEnabled) fx.Broadcast.CarriedAgcDb = _broadcast.AgcGainDb;
 
         // Normalization / reference LUFS → each voice's gain slot (spec §7.7): delta = new scalar / the scalar its voice baked.
         var norm = fx.Normalization.Peek();
@@ -3074,6 +3099,10 @@ public sealed partial class PcmAudioSession : IMediaSession
                 if (SourceRing(retired) is { } ring) _feed.EnqueueRetire(ring);
         }
         PublishMixerDrained();
+        // The FM broadcast processor rides the summed program (a crossfade is one signal to it), ahead of the terminal limiter that
+        // catches its low-pass overshoot, and ahead of the volume. A copy while it is off.
+        _broadcast.SetParams(_broadcastEnabled, _broadcastDensity, _broadcastTargetLufs, (BroadcastEmphasis)_broadcastEmphasis);
+        _broadcast.Process(buf, buf, frames, ctx);
         // D7: the master EQ and the TERMINAL LIMITER run BEFORE the master volume, so tone and limiting do not change with the
         // slider; everything after the limiter can only attenuate (_masterGain ≤ 1 — SetVolume/TrySetVoice clamp; the balance pan
         // is cos(·) ≤ 1; the transport ramp is in [0,1]).
@@ -3448,6 +3477,9 @@ public sealed partial class PcmAudioSession : IMediaSession
             new GainStage(1f).Process(scratch, scratch, _maxBlock, warmCtx);
             new ChannelStage(0f, false).Process(scratch, scratch, _maxBlock, warmCtx);
             new AudioGraphHost(_format.Channels, _format.SampleRate).Live.RenderMaster(scratch, _maxBlock, warmCtx);
+            var broadcast = new BroadcastStage(_format.Channels, _format.SampleRate);
+            broadcast.SetParams(true, 0.5f, -14f, BroadcastEmphasis.Eu50);
+            broadcast.Process(scratch, scratch, _maxBlock, warmCtx);
         }
         catch { /* best-effort — a warm-up fault must never block Start() */ }
     }
