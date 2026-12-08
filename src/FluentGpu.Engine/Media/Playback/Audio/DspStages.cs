@@ -6,9 +6,9 @@ namespace FluentGpu.Media;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // The concrete IDspStage nodes (spec §7.3). Node ORDER is the contract:
-//   [Source] → Gain → EQ → Channel → CrossfadeMixer → [MasterEQ?] → Limiter → [SRC?] → Sink
+//   [Source] → Gain → EQ → Channel → CrossfadeMixer → [Broadcast?] → [MasterEQ?] → Limiter → [SRC?] → Sink
 // All in-place, interleaved f32, alloc-free per block. EQ/Gain/Channel are used PER-VOICE (pre-mix) and/or on the master
-// chain; Limiter is the TERMINAL master node. Resample is the elided-normally SRC edge (device-rate == mix-rate).
+// chain; Limiter is the TERMINAL master node. Broadcast (BroadcastStage.cs) is session-owned, not compiled into the graph. Resample is the elided-normally SRC edge (device-rate == mix-rate).
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// <summary>
