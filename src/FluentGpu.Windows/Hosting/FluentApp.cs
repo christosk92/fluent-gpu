@@ -569,7 +569,7 @@ public static class FluentApp
         if (o.ImageCacheDirectory is { Length: > 0 }) SweepLegacyImageCache();
         var imageFetcher = lifetime.Own(new DefaultImageFetcher(
             http: o.ImageHttpHandler is { } wrap ? DefaultImageFetcher.CreateClient(wrap) : null,
-            diskCache: new DiskImageCache(o.ImageCacheDirectory)));
+            diskCache: new DiskImageCache(o.ImageCacheDirectory, keepStale: o.ImageCacheStaleWhile)));
         // ONE bounded CPU pixel pool for the whole pipeline: decode BGRA buffers (workers) + async-upload copies (UI)
         // share one budget (media-pipeline.md §3 staging blocks, as built).
         var pixelPool = new PixelBufferPool(budgets.PixelPool);
@@ -1119,6 +1119,11 @@ public sealed record AppOptions
     /// <c>%LOCALAPPDATA%\Wavee\cache\images</c>). When set, the engine deletes the legacy TEMP directory once,
     /// best-effort, so an upgrading install does not leave the old cache stranded.</summary>
     public string? ImageCacheDirectory { get; init; }
+    /// <summary>While this answers true, the disk image cache serves an entry older than its stale period (30 days)
+    /// and keeps it, instead of deleting it and reporting a miss. An app passes its own "offline" test here, so a cover
+    /// it cannot refetch still draws. Called on an image worker thread, once per over-age read: it must be cheap,
+    /// thread-safe and must not block. Null (the default) keeps the plain stale rule.</summary>
+    public Func<bool>? ImageCacheStaleWhile { get; init; }
     /// <summary>Wraps the image fetcher's transport — the seam an app uses to OBSERVE every image request (a logging
     /// <see cref="System.Net.Http.DelegatingHandler"/>). It receives the engine's own configured handler and returns
     /// the one the client is built on; null keeps the engine's handler as is. The engine logs nothing itself.</summary>
