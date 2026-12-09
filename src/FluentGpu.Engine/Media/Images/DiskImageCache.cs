@@ -24,6 +24,9 @@ namespace FluentGpu.Media;
 /// <para>Recency is an in-memory touch map (file name → UTC tick of the last hit or write this session) — a hit is
 /// a pure read, never a metadata write. A file never touched this session orders by its on-disk
 /// <c>LastWriteTimeUtc</c>, so a restart still evicts the oldest content first.</para>
+/// <para>Age: an entry older than the stale period is deleted on read and reported as a miss, so the caller refetches.
+/// While the optional <c>keepStale</c> predicate answers true (the host is offline and nothing could be refetched),
+/// an over-age entry is served as a hit and left in place instead. The byte and object budgets still apply.</para>
 /// </summary>
 public sealed class DiskImageCache
 {
@@ -39,6 +42,7 @@ public sealed class DiskImageCache
     private readonly int _maxObjects;
     private readonly TimeSpan _maxAge;
     private readonly int _maxEvictionsPerTrim;
+    private readonly Func<bool>? _keepStale;
     private readonly object _trimLock = new();
 
     // url → (hex file name, full path): the SHA-256 + hex string is computed once per url per session.
@@ -59,13 +63,14 @@ public sealed class DiskImageCache
     private int _trimQueued;                // 0/1: at most one background trim pass in flight
 
     public DiskImageCache(string? directory = null, long budgetBytes = 256L << 20, int maxObjects = 4096, TimeSpan? maxAge = null,
-                          int maxEvictionsPerTrim = 256)
+                          int maxEvictionsPerTrim = 256, Func<bool>? keepStale = null)
     {
         _dir = directory ?? Path.Combine(Path.GetTempPath(), "fluent-gpu", "imgcache");
         _budgetBytes = budgetBytes;
         _maxObjects = maxObjects;
         _maxAge = maxAge ?? TimeSpan.FromDays(30);   // Flutter's default stale period
         _maxEvictionsPerTrim = Math.Max(1, maxEvictionsPerTrim);
+        _keepStale = keepStale;
         try { Directory.CreateDirectory(_dir); } catch { /* read-only FS → cache silently disabled */ }
     }
 
@@ -111,7 +116,7 @@ public sealed class DiskImageCache
 
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0, useAsync: true);
             long length = fs.Length;
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(fs.SafeFileHandle) > _maxAge)
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(fs.SafeFileHandle) > _maxAge && !KeepStale())
             {
                 fs.Dispose();
                 Forget(name, path, length);
@@ -164,6 +169,20 @@ public sealed class DiskImageCache
             if (OverBudget()) ScheduleTrim();
         }
         catch { TryDelete(tmp); }   // never let a failed write leave a temp file or throw into the worker
+    }
+
+    /// <summary>True while the host asks for over-age entries to be served and kept. A throwing predicate counts as
+    /// false: the cache falls back to its normal stale rule.</summary>
+    private bool KeepStale()
+    {
+        if (_keepStale is null) return false;
+        try
+        {
+            if (!_keepStale()) return false;
+            Diag.Count("media", "diskStaleKept");
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>Delete a stale/corrupt entry and take it out of the bookkeeping.</summary>
