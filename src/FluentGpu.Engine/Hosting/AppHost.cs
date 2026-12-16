@@ -7141,8 +7141,10 @@ public sealed partial class AppHost : IDisposable
                 _anim.DrainSettledCallbacks();                                 // 3− reveal settle callbacks the last frame queued (an Expander unmounting its
                                                                                 // panel, a band's collapse commit) — app code, so never inside phases 6–13
                 long tRx0 = Stopwatch.GetTimestamp();
+                // A tier a state change crosses in this flush lands in this commit, under the "before" captured above (TierRegistry.CommitWindowOpen).
+                _tiers.CommitWindowOpen = _projectionCaptureOpen && !resized;
                 MountProf.Enter(MountProf.Flush);
-                FlushToQuiescence();                                            // 3–5 apply scheduled re-renders (render-effects reconcile) + bindings — the whole committed write
+                FlushToQuiescence();                                          // 3–5 apply scheduled re-renders (render-effects reconcile) + bindings — the whole committed write
                 long tRx1 = Stopwatch.GetTimestamp();
                 MountProf.Exit();
                 SyncScrollPlansMidFrame();                                      // plans the reconcile just authored (ScrollKey → 0, controller posts) window THIS frame
@@ -7159,7 +7161,11 @@ public sealed partial class AppHost : IDisposable
                 // writes. Clearing here leaves post-flush WakeFrame sites (passive effects, popups, theme, …) intact.
                 _frameAfterPaint = _runtime.HasPending;
             }
-            finally { if (themeChanged) _reconciler.SetThemeTransition(float.NaN); }
+            finally
+            {
+                _tiers.CommitWindowOpen = false;   // the capture window closes below; a crossing found after it waits for the next commit
+                if (themeChanged) _reconciler.SetThemeTransition(float.NaN);
+            }
             // The capture window closes before layout; a node that gained a transition in the flush counts as captured.
             bool captureWindow = _projectionCaptureOpen;   // this frame captured its "before": the bounds passes below re-open it
             if (_projectionCaptureOpen) { _projectionCaptureOpen = false; capturedProjections = _projectBefore.Count > 0; }
