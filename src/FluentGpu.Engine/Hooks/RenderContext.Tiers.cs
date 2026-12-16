@@ -15,7 +15,9 @@ namespace FluentGpu.Hooks;
 //      host-owned TierRegistry and a frame is requested at once; AppHost.CommitPendingTiers() writes it on the first
 //      frame that is not resized, after the scroll frame step and before the reconcile decision, so the write makes the
 //      runtime pending and FLIP capture runs with post-resize rects as "before". A plain write here would be reconciled
-//      by an in-frame global flush with no capture and snap.
+//      by an in-frame global flush with no capture and snap. The one exception: a crossing found inside the frame's reconcile
+//      flush while its capture is open (TierRegistry.CommitWindowOpen; never a resized frame) is written in place, so a state
+//      change that crosses a tier (a docked panel opening) lands in the same commit as the write that caused it.
 //    • The source is read by a standalone eager Effect, never by the owning component's render: a viewport-driven tier
 //      does not re-render the component on every resized frame, only when the tier actually crosses (and its consumers
 //      read the returned signal).
@@ -87,7 +89,9 @@ internal sealed class TierCell : HookCell, IDisposableCell
         if (next == previous) return;
         if (_registry is null) { Slot.Committed.SetIfChanged(next); return; }   // no host: nothing to defer against
         if (next == Slot.Committed.Peek()) _registry.Cancel(Slot);               // crossed back before the commit: nothing to write
-        else _registry.Store(Slot, next, measured: _source.Kind == TierSourceKind.Measured);
+        else if (_source.Kind == TierSourceKind.Measured) _registry.Store(Slot, next, measured: true);
+        // A state change inside the frame's open capture (a panel opening) crosses in its own commit; anywhere else it waits for one.
+        else if (!_registry.TryCommitNow(Slot, next)) _registry.Store(Slot, next);
     }
 
     public void DisposeCell()

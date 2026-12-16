@@ -41,7 +41,8 @@ public sealed class TierSlot
 /// loops) would reconcile the write with no FLIP capture and the crossing would snap. It is stored here instead, a frame is
 /// requested at once, and <see cref="AppHost"/>'s <c>CommitPendingTiers</c> writes every pending tier on the first frame
 /// that is NOT resized, after the scroll frame step and before the reconcile decision, so the write makes the runtime
-/// pending and FLIP capture runs with the post-resize rects as "before".
+/// pending and FLIP capture runs with the post-resize rects as "before". A crossing found inside the reconcile flush of a frame that
+/// already captured its "before" is the exception (<see cref="CommitWindowOpen"/>): it is written there, in its cause's commit.
 /// <para>UI-thread only; <see cref="Store"/>, <see cref="CommitPending"/> and the counters allocate nothing in steady state
 /// (the slot list grows once, at the first crossing of each slot).</para>
 /// </summary>
@@ -73,6 +74,23 @@ public sealed class TierRegistry
     }
 
     private bool _frameResized, _committedThisFrame;
+
+    /// <summary>True while the host runs a frame's reconcile flush inside its open FLIP capture: a frame that is not resized and whose
+    /// "before" rects are already captured (<c>AppHost.Paint</c> opens it around <c>FlushToQuiescence</c>). A crossing a STATE change finds
+    /// there (a docked panel opening narrows the content) belongs to the commit of the write that caused it, so <see cref="TryCommitNow"/>
+    /// writes it in place. Stored instead, it landed one frame after that write: the panel's reflow had already moved the page, and every
+    /// FLIP the tier's new form started was measured from that moved layout (the docking pane's detail hero dipped for a frame).</summary>
+    public bool CommitWindowOpen { get; set; }
+
+    /// <summary>Write <paramref name="tier"/> into the slot now when the commit window is open (<see cref="CommitWindowOpen"/>, and the frame
+    /// is not resized), superseding a crossing the slot still had pending; false where the crossing must be stored instead.</summary>
+    public bool TryCommitNow(TierSlot slot, int tier)
+    {
+        if (!CommitWindowOpen || _frameResized || slot.Disposed) return false;
+        Cancel(slot);   // a queued slot with nothing pending is skipped by the next CommitPending
+        if (slot.Committed.SetIfChanged(tier)) { CommittedWrites++; _committedThisFrame = true; }
+        return true;
+    }
 
     /// <summary>Create a slot bound to this registry.</summary>
     public TierSlot Create() => new();
