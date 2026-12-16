@@ -5769,6 +5769,7 @@ public sealed partial class AppHost : IDisposable
         // (own swapchain + per-popup DrawList via the recorder root-override).
         _inputHooks.GetWorkArea = GetWorkAreaDip;
         _inputHooks.OpenPopupWindow = OpenPopupWindow;
+        _inputHooks.VideoUnder = r => _videoSurfaces.AnyVisibleOverlaps(in r);   // a frosted popup over a live video leases a window for its material (one delegate, built here)
         _inputHooks.SetPopupWindowBounds = SetPopupWindowBounds;
         _inputHooks.ClosePopupWindow = ClosePopupWindow;
         _inputHooks.AnimatePopupClose = AnimatePopupCloseWindow;
@@ -8295,7 +8296,7 @@ public sealed partial class AppHost : IDisposable
     /// <summary>Place a leased popup window: bounds arrive in main-window DIP (the overlay's placement space); the
     /// host converts to physical virtual-screen px (client origin + scale), resizes the popup swapchain, and seeds its
     /// chrome while the window remains hidden. The first successful popup present reveals it without activation.</summary>
-    private void SetPopupWindowBounds(int token, RectF dipBounds, bool opensUp, float closedRatio)
+    private void SetPopupWindowBounds(int token, RectF dipBounds, bool opensUp, float closedRatio, float cornerRadiusDip)
     {
         // NO render-thread park here. This fires on every pointer move over an open flyout (and every frame of its open
         // reveal), so parking the loop meant a UI stall of up to one submit+present PER INTERACTION. The only ComPtr
@@ -8320,10 +8321,12 @@ public sealed partial class AppHost : IDisposable
             var px = new RectF(origin.X + wb.X * s, origin.Y + wb.Y * s, wb.W * s, wb.H * s);
             slot.Window.SetBoundsPx(in px);
             float wpx = MathF.Max(1f, px.W), hpx = MathF.Max(1f, px.H);
-            // Content rect = the menu plate inset by the shadow margins (window px): the acrylic rounds to it + the shadow
-            // is masked to it; the engine draws the plate/border/items there too (recorded at the inset origin).
+            // Content rect = the card inset by the shadow margins (window px): the acrylic rounds to it + the shadow
+            // is masked to it; the engine draws the plate/border/items there too (recorded at the inset origin). The radius is
+            // the card's own (its plate's, OverlayCornerRadius by default; 0 in a square-cornered theme), so the composition
+            // acrylic never pokes past a squarer card's corners nor leaves a rounder card's corners empty.
             var contentPx = new RectF(insL * s, insT * s, dipBounds.W * s, dipBounds.H * s);
-            var chrome = new PopupChromeMetrics(contentPx, opensUp, MathF.Max(0f, closedRatio), 8f * s, 1f * s);
+            var chrome = new PopupChromeMetrics(contentPx, opensUp, MathF.Max(0f, closedRatio), MathF.Max(0f, cornerRadiusDip) * s, 1f * s, s);
             if (OwningRenderThread is null)
             {
                 if (slot.Swapchain is { } sc)

@@ -262,9 +262,10 @@ internal sealed unsafe class CompositionBackdrop : IDisposable
         v->Release();
     }
 
-    /// <summary>Configure the chrome for the current placement: round the host-acrylic to the menu plate rect (inside the
-    /// shadow margins) and stash the open-motion parameters. Called on each placement, before <see cref="AnimateOpen"/>.</summary>
-    public void ConfigureChrome(RectF contentPx, bool opensUp, float closedRatio, float cornerRadiusPx)
+    /// <summary>Configure the chrome for the current placement: round the host-acrylic to the card rect (inside the shadow
+    /// margins) at the card's own radius and stash the open-motion parameters. <paramref name="scale"/> = the owner's DIP→px
+    /// scale (sizes the shadow). Called on each placement, before <see cref="AnimateOpen"/>.</summary>
+    public void ConfigureChrome(RectF contentPx, bool opensUp, float closedRatio, float cornerRadiusPx, float scale)
     {
         _opensUp = opensUp;
         // closedRatio 0 is a CONTRACT value: no open slide at all (the CommandBar chrome — WinUI CommandBarFlyout
@@ -287,8 +288,9 @@ internal sealed unsafe class CompositionBackdrop : IDisposable
         }
 
         // Drop-shadow recipe to fit the WinUI medium-popup insets (L10 T2 R10 B18 DIP): blur ≈ side inset (10), offset down
-        // ≈ (B−T)/2 (8) — at scale, blur extends ~10 sideways, ~2 up, ~18 down. cornerRadiusPx = OverlayCornerRadius(8 DIP)·scale.
-        float scale = cornerRadiusPx > 0f ? cornerRadiusPx / 8f : 1f;
+        // ≈ (B−T)/2 (8) — at scale, blur extends ~10 sideways, ~2 up, ~18 down. Scaled by the window's DIP→px scale, not
+        // derived from the radius: the radius is the card's own (a square-cornered theme passes 0), the insets are not.
+        if (!(scale > 0f)) scale = 1f;
         Check(_shadowDrop->put_BlurRadius(10f * scale), "shadow put_BlurRadius");
         Check(_shadowDrop->put_Offset(new Vector3(0f, 8f * scale, 0f)), "shadow put_Offset");
         Check(_shadowDrop->put_Opacity(0.26f), "shadow put_Opacity");

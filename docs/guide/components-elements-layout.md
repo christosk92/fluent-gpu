@@ -593,6 +593,8 @@ empty or all-disabled result opens nothing; re-click closes; Down/F4/Enter/Space
 `DropDownButton.Create(label, items)` is the labelled one. Opening a menu yourself? Pass **`PopupOptions.Menu`**
 (focus trap + light dismiss + `ConstrainToRootBounds = false`): the default options clamp the popup inside the window,
 so a tall menu clips in a small window, while `PopupOptions.Menu` lets it escape into a popup window when it does not fit.
+A frosted menu, CommandBar or flyout card that opens over a playing video leases a popup window for its frost on its own
+(only the window's material can blur the video); nothing to pass.
 
 ```csharp
 IconButton.Menu(Icons.More, () => [new MenuFlyoutItem("Settings", Icons.Settings, true, OpenSettings)], toolTip: "More");

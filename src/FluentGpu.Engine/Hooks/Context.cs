@@ -475,17 +475,25 @@ public sealed class InputHooks
     /// windowed popups clamp against — WinUI FlyoutBase_Partial.cpp:3382-3392 <c>useMonitorBounds</c>). The host owns
     /// the DIP↔screen conversion (<c>IPlatformWindow.ClientOriginPx</c> + <c>IPlatformApp.GetWorkArea</c>).</summary>
     public Func<Point2, RectF>? GetWorkArea;
-    /// <summary>Lease a popup WINDOW for an overlay subtree root (<c>PopupOptions.ConstrainToRootBounds = false</c>):
+    /// <summary>Lease a popup WINDOW for an overlay subtree root (<c>PopupOptions.ConstrainToRootBounds = false</c> and it
+    /// does not fit, or a frosted popup over a live video that leases for its material, see <see cref="VideoUnder"/>):
     /// the host creates the PAL popup window + its own swapchain and re-records the subtree into its own DrawList each
     /// frame (SceneRecorder root-override). Returns a token, or -1 when windowed popups are unavailable — callers fall
     /// back to constrained placement (WinUI's <c>DoesPlatformSupportWindowedPopup</c> gate).</summary>
     public Func<NodeHandle, PopupWindowMaterial, int>? OpenPopupWindow;
-    /// <summary>Place a leased popup window: token + the logical menu CONTENT bounds in main-window DIP. The host
-    /// inflates by the shadow insets, converts to physical px, and configures the hidden window's opening state.
-    /// The host shows it only after its first subtree frame has been recorded and presented. <c>opensUp</c> = the menu
+    /// <summary>Window-DIP rect → true when a live, visible video surface of THIS window composites under it (its published
+    /// content rect, cut by its viewport). The overlay host asks once, at a frosted popup's first measured placement: the
+    /// in-app acrylic cannot sample the video plane (over a hole it draws only its tint veil), so such a popup leases a popup
+    /// window for its material instead (<c>OverlayHost.WantsMaterialWindow</c>). Host-wired to
+    /// <c>VideoSurfaceRegistry.AnyVisibleOverlaps</c>; UI thread, zero-alloc. Null in a host-less tree.</summary>
+    public Func<RectF, bool>? VideoUnder;
+    /// <summary>Place a leased popup window: token + the logical CONTENT bounds (the card) in main-window DIP + the card's
+    /// corner radius in DIP. The host inflates by the shadow insets, converts to physical px, and configures the hidden
+    /// window's opening state (the composition acrylic is rounded to that radius and its drop shadow masked to it).
+    /// The host shows it only after its first subtree frame has been recorded and presented. <c>opensUp</c> = the popup
     /// opens upward (anchored at its bottom); <c>closedRatio</c> is the WinUI MenuPopupThemeTransition ratio
-    /// (0.5 root menu, 0.67 cascaded submenu, 0 CommandBar) that drives the host-chrome open slide.</summary>
-    public Action<int, RectF, bool, float>? SetPopupWindowBounds;
+    /// (0.5 root menu, 0.67 cascaded submenu, 0 every other chrome) that drives the host-chrome open slide.</summary>
+    public Action<int, RectF, bool, float, float>? SetPopupWindowBounds;
     /// <summary>Begin the desktop-acrylic close fade on a leased popup window's composition chrome (acrylic + shadow),
     /// synced with the engine's content fade. The window is disposed separately at finalize (<see cref="ClosePopupWindow"/>).</summary>
     public Action<int>? AnimatePopupClose;
