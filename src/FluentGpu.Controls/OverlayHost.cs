@@ -164,15 +164,17 @@ public readonly record struct PopupOptions(
     /// rect instead of closing. Default false closes the overlay with its usual fade the frame the anchor dies.</summary>
     public bool FreezeAtLastRect { get; init; }
 
-    /// <summary>DECLARE: this popup sits over content the acrylic compositor cannot sample (a video hole). With
-    /// <see cref="ConstrainToRootBounds"/> false and a frosted chrome it then leases an OS popup window even when it fits
-    /// the window, because the window's compositor material is the one backdrop that frosts a video
+    /// <summary>DECLARE: this popup sits over content the acrylic compositor cannot sample (a video hole). A frosted
+    /// popup (menu, CommandBar or card chrome) then leases an OS popup window for its material even when it fits the
+    /// window, because the window's compositor material is the one backdrop that frosts a video
     /// (<c>OverlayHost.WantsMaterialWindow</c>); where no window can be leased it paints the flat plate and never takes the
-    /// in-app acrylic path. Only the caller can know this: a media transport's own
-    /// quality/speed/captions pickers, which always open over the video they control, state it once at open time. Nothing
-    /// infers it from geometry — a popup that merely overlaps a hole's rect often sits over UI painted ON TOP of the hole
-    /// (a Canvas cut to its panel under an opaque ground), where the flat plate's see-through share shows that UI
-    /// crisp and unblurred.
+    /// in-app acrylic path. The LEASE no longer needs the declaration: the host also leases for any frosted popup whose
+    /// first measured placement lies over a live video surface (<c>InputHooks.VideoUnder</c>), which is right whether the
+    /// popup sits over the video itself or over UI painted on top of the hole (DWM blurs both). What only the declaration
+    /// buys is the flat-plate FALLBACK: geometry cannot choose it, because over UI painted on the hole (a Canvas cut to its
+    /// panel under an opaque ground) the flat plate's see-through share shows that UI crisp and unblurred, so an inferred
+    /// popup whose lease is refused keeps the ordinary in-app acrylic. A media transport's own quality/speed/captions
+    /// pickers, which always open over the video they control, still state it once at open time.
     /// <para>No inverted backing field here (unlike <see cref="ConstrainToRootBounds"/>/<see cref="PinsAnchor"/>, whose
     /// storage is inverted only because their DEFAULT is true): this flag defaults FALSE, so a plain auto-property
     /// leaves <c>default(PopupOptions)</c> — and the <c>options.Equals(default)</c> "caller configured nothing" probes
@@ -305,21 +307,24 @@ internal sealed class OverlayEntry
     public bool ConstrainToRootBounds = true;
     public bool PinsAnchor = true;    // WS3 P6 anchor-liveness: pins the anchor's auto-hide scope while open
     public bool FreezeAtLastRect;     // opt-in: dead-anchor holds last rect instead of BeginClose
-    public bool OpaqueSurface;        // PopupOptions.OpaqueSurface: declared over a video hole — leases a window for its material; flat plate if it cannot
+    public bool OpaqueSurface;        // PopupOptions.OpaqueSurface: DECLARED over a video hole — leases a window for its material; flat plate if it cannot (never set by inference)
     public bool ScrimVisual = true;   // PopupOptions.ScrimVisual: Modal only — false keeps blocking/trap but paints the scrim transparent
     /// <summary>One-way latch: the host declined a popup-window lease for this entry, so stop asking. The refusal is a
     /// property of the HOST (its device/async-render-loop configuration), not of this popup's placement, so it cannot
     /// become a grant later in this entry's life — see the lease site.</summary>
     public bool PopupWindowRefused;
-    /// <summary>One-way latch: at its first measured placement this entry FIT the root bounds — the work-area placement
-    /// an OS popup window would give it was the very rect the in-window placement gives it — so it renders in-window for
-    /// its whole life and never leases a window. See <see cref="OverlayHost.NeedsPopupWindow"/>.</summary>
+    /// <summary>One-way latch: at its first measured placement this entry stays in-window for its whole life and never
+    /// leases a window: it FIT the root bounds (the work-area placement an OS popup window would give it was the very rect
+    /// the in-window placement gives it), or it could never escape the window (constrained, or a chrome with no escape
+    /// window) and was not over a video. See <see cref="OverlayHost.NeedsPopupWindow"/>.</summary>
     public bool InWindowByFit;
-    /// <summary>One-way latch, the other answer to the same first-measure question: this entry FIT the root bounds but
-    /// leases a popup window anyway, for its MATERIAL. A popup declared over a video (<see cref="OpaqueSurface"/>), or a
-    /// cascade of such a menu, can only be frosted by the compositor: the in-app backdrop pass cannot sample the video
-    /// plane. Its window is placed with the IN-WINDOW geometry (the root bounds as its container, never the monitor work
-    /// area), so it sits exactly where the in-window popup would; only the material changes. See
+    /// <summary>One-way latch, the other answer to the same first-measure question: this entry leases a popup window
+    /// although it FIT the root bounds (or may not leave them at all), for its MATERIAL. A frosted popup over a video can
+    /// only be frosted by the compositor: the in-app backdrop pass cannot sample the video plane. "Over a video" is
+    /// DECLARED (<see cref="OpaqueSurface"/>), inherited (a cascade of a menu that leased for this reason) or GEOMETRY (a
+    /// live video surface under the in-window placement, <c>InputHooks.VideoUnder</c>). Its window is placed with the
+    /// IN-WINDOW geometry (the root bounds as its container, never the monitor work area), so it sits exactly where the
+    /// in-window popup would, a constrained popup included; only the material changes. See
     /// <see cref="OverlayHost.WantsMaterialWindow"/>.</summary>
     public bool WindowForMaterial;
     public bool WantWindowedLogged;
@@ -890,7 +895,7 @@ internal sealed class OverlayServiceImpl : IOverlayService
                 e.AnchorOffsetX, in aRect);
             if (windowed)
                 Hooks!.SetPopupWindowBounds?.Invoke(e.PopupWindowToken, new RectF(place.X, place.Y, e.MeasuredW, e.MeasuredH), place.OpensUp,
-                    OverlayHost.ClosedRatioFor(e));
+                    OverlayHost.ClosedRatioFor(e), OverlayHost.CardRadiusOf(e));
 
             e.OpensUp = place.OpensUp;
             e.CornerJoin = place.CornerJoin;
@@ -1046,21 +1051,54 @@ public sealed class OverlayHost : Component
 
     // WHICH material a popup HWND would carry IF one is leased. This answers "what kind of window", NOT "window or
     // not" — the lease itself is decided by ConstrainToRootBounds AND fit (see the wantWindowed gate and
-    // NeedsPopupWindow: only a popup that must leave the window leases one). Menu + CommandBar chrome
-    // ask for the transparent composited acrylic host (CompositionBackdrop's rounded host-backdrop group + tint over an
-    // opaque FallbackColor, plus its masked drop shadow); every other chrome maps to None, which means a popup HWND is
-    // never leased for it at all — a material-less popup window gets no CompositionBackdrop, and the engine acrylic
-    // compositor inside a popup swapchain would blur that swapchain's own transparent-cleared back buffer.
+    // NeedsPopupWindow: only a popup that must leave the window leases one) or by the material rule
+    // (WantsMaterialWindow). Menu + CommandBar chrome ask for the transparent composited acrylic host
+    // (CompositionBackdrop's rounded host-backdrop group + tint over an opaque FallbackColor, plus its masked drop shadow)
+    // for either reason; the generic card (PopupChrome.Popup, WinUI FlyoutPresenter) asks for it only when it leases for
+    // its MATERIAL; every other chrome maps to None, which means a popup HWND is never leased for it at all — a
+    // material-less popup window gets no CompositionBackdrop, and the engine acrylic compositor inside a popup swapchain
+    // would blur that swapchain's own transparent-cleared back buffer.
     private static PopupWindowMaterial WindowMaterialFor(OverlayEntry e)
-        => e.Chrome is PopupChrome.Flyout or PopupChrome.CommandBar ? PopupWindowMaterial.TransientAcrylic : PopupWindowMaterial.None;
+        => e.Chrome is PopupChrome.Flyout or PopupChrome.CommandBar || (e.Chrome == PopupChrome.Popup && e.WindowForMaterial)
+            ? PopupWindowMaterial.TransientAcrylic : PopupWindowMaterial.None;
+
+    /// <summary>May this popup ESCAPE into an OS popup window (open past the window edge, placed against the monitor work
+    /// area)? Only when the caller let it leave the root bounds and its chrome is a menu or a CommandBarFlyout: the WinUI
+    /// windowed-popup set. A card never escapes (it clamps in-window, as before); it may still lease for its material.</summary>
+    private static bool MayEscapeWindow(OverlayEntry e)
+        => !e.ConstrainToRootBounds && e.Chrome is PopupChrome.Flyout or PopupChrome.CommandBar;
+
+    /// <summary>Can this popup's frost come from a popup window's material? Its chrome must have a window material for a
+    /// material lease (menu, CommandBar, card; the ComboBox dropdown and the AutoSuggestBox list clip-reveal and square
+    /// their anchor corners, which the window's rounded acrylic group cannot follow, so they keep the in-app path) and the
+    /// card it rendered must be frosted (the test <see cref="SyncWindowedMenuBackdrop"/> uses: a solid plate covers the
+    /// window's material anyway, so leasing for it buys nothing).</summary>
+    private static bool CarriesWindowMaterial(OverlayEntry e)
+        => e.Chrome is PopupChrome.Flyout or PopupChrome.CommandBar or PopupChrome.Popup
+           && (e.PlateStyle is not { } plate || plate.Acrylic is not null);   // not rendered yet = the stock card, frosted (no allocation per pass)
+
+    /// <summary>The geometry half of "over a video": does a live, visible video surface of this window composite under the
+    /// popup's in-window placement (<see cref="InputHooks.VideoUnder"/>)? Asked once per popup, at its first measured
+    /// placement. Only while the acrylic policy is on: with transparency effects off the in-app plate is its opaque
+    /// fallback over the hole as everywhere else (no veil, no seam), and a window would only bring the frost back.</summary>
+    private static bool VideoUnderPlacement(OverlayServiceImpl svc, in PopupPlacementResult inWindow)
+        => FluentGpu.Dsl.Materials.AcrylicEnabled
+           && svc.Hooks?.VideoUnder is { } videoUnder
+           && videoUnder(new RectF(inWindow.X, inWindow.Y, inWindow.MeasuredW, inWindow.MeasuredH));
 
     /// <summary>The composition open-slide ratio for a windowed popup. Only the MENU chrome unfolds
     /// (MenuPopupThemeTransition: 0.5 root / 0.67 cascaded sub-menu — MenuFlyout_Partial.cpp:253,
     /// MenuFlyoutSubItem_Partial.cpp:741). Every other windowed chrome passes 0 = NO host slide: CommandBarFlyout
     /// drives its own 83ms body fade, and a FlyoutPresenter's entrance is the engine-side PopupThemeTransition — a
-    /// host unfold on top of it would double-animate the surface.</summary>
+    /// host unfold on top of it would double-animate the surface (a card windowed for its material runs only that
+    /// transition's fade: see its open seed).</summary>
     internal static float ClosedRatioFor(OverlayEntry e)
         => e.Chrome == PopupChrome.Flyout ? (e.ParentId >= 0 ? 0.67f : 0.5f) : 0f;
+
+    /// <summary>The corner radius (DIP) of the card a windowed popup draws, for the window's composition acrylic and its
+    /// masked shadow: the plate the surface rendered (<see cref="OverlayEntry.PlateStyle"/>), OverlayCornerRadius until it
+    /// has. A menu plate and a card share it; a theme with square overlays (radius 0) gets a square frost.</summary>
+    internal static float CardRadiusOf(OverlayEntry e) => e.PlateStyle?.Radius ?? Radii.Overlay;
 
     /// <summary>Does a popup that MAY leave the root bounds actually need an OS popup window? Only when the window would
     /// change what the user sees: the work-area placement (<paramref name="windowed"/>) differs from the in-window one
@@ -1095,18 +1133,22 @@ public sealed class OverlayHost : Component
         return false;
     }
 
-    /// <summary>Does a popup that FITS the window still lease an OS popup window? Only for its material, and only when it
-    /// is DECLARED over a video (<see cref="PopupOptions.OpaqueSurface"/>) or cascades from a menu that leased for that
-    /// reason. Over a video the window's compositor material is the one backdrop that can frost the picture: DWM blurs
-    /// what is behind the popup HWND, the owner's video plane included, while the in-app acrylic is a pass over the UI
-    /// swap chain, where the video is a hole. Without this a menu over a borderless full-screen video, which always fits
-    /// (the window is the whole monitor), never leased and painted the flat <see cref="FlatAcrylicFill"/> plate.
-    /// The flat plate stays the fallback wherever no window can be leased (the host refuses, the platform has none,
-    /// headless). Every other fitting popup stays in-window: the lease costs an HWND and a swap chain per open, and the
-    /// engine acrylic is the better material over UI. Pure; the caller has already checked the popup may leave the root
-    /// bounds and that its chrome carries a window material.</summary>
-    internal static bool WantsMaterialWindow(bool opaqueSurface, bool parentIsMaterialWindow)
-        => opaqueSurface || parentIsMaterialWindow;
+    /// <summary>Does a popup that FITS the window (or may not leave it) still lease an OS popup window? Only for its
+    /// material: its frost can come from a window (<see cref="CarriesWindowMaterial"/>) and it is over a video, i.e.
+    /// DECLARED over one (<see cref="PopupOptions.OpaqueSurface"/>), cascading from a menu that leased for this reason, or
+    /// placed over a live video surface (<see cref="VideoUnderPlacement"/>). Over a video the window's compositor material
+    /// is the one backdrop that can frost the picture: DWM blurs what is behind the popup HWND, the owner's video plane
+    /// included, while the in-app acrylic is a pass over the UI swap chain, where the video is a hole and the plate draws
+    /// only its tint veil (<c>AcrylicRecipe.OverVideo</c>) — a hard seam at the hole's edge, opaque frost outside, sharp
+    /// video under 15 % tint inside. Geometry is enough to lease: over UI painted ON the hole (a Canvas cut to its panel
+    /// under an opaque ground) DWM frosts that UI just as the in-app acrylic would. It is not enough for the flat
+    /// <see cref="FlatAcrylicFill"/> fallback, which stays the declared popup's alone (see
+    /// <see cref="SyncWindowedMenuBackdrop"/>). Every other popup stays in-window: the lease costs an HWND and a swap chain
+    /// per open, and the engine acrylic is the better material over UI. Evaluated once, at the first measured placement
+    /// (the hook is asked last, and only for a frosted chrome); the caller has already checked the host can lease.</summary>
+    internal static bool WantsMaterialWindow(OverlayServiceImpl svc, OverlayEntry e, in PopupPlacementResult inWindow)
+        => CarriesWindowMaterial(e)
+           && (e.OpaqueSurface || ParentIsMaterialWindow(svc, e) || VideoUnderPlacement(svc, in inWindow));
 
     /// <summary>The smallest rect holding both the work area and the window's root bounds: everything a popup window may
     /// cover (the window can extend past the work area, e.g. a borderless full-screen window over the taskbar strip).</summary>
@@ -1170,13 +1212,16 @@ public sealed class OverlayHost : Component
     /// <item><b>Declared over a video hole</b> (<see cref="PopupOptions.OpaqueSurface"/>) — clear the acrylic, keep the
     /// shadow, paint <see cref="FlatAcrylicFill"/>. Only the FALLBACK for such a popup: a declared popup leases a window
     /// for its material even when it fits (<see cref="WantsMaterialWindow"/>) and so is normally OS-backed; it lands here
-    /// only where no window can be leased (host refusal, no popup-window platform, headless, a non-frosted chrome).</item>
-    /// <item><b>Ordinary in-window</b> — the engine acrylic + drop shadow, with the authored resting fill restored. This
-    /// includes a plate that overlaps a video hole: the acrylic stays right there too. Over the hole the compositor
-    /// blurs the video beneath the plate and the plate draws its tint veil, replacing the crisp UI the back buffer holds
-    /// over the hole (<c>AcrylicRecipe.OverVideo</c>, gpu-renderer.md §7.3); off the hole it is the ordinary opaque frost
-    /// of the UI (a Canvas cut to the Now playing panel under its opaque ground and text). The flat fill is no stand-in for either: its
-    /// see-through share (15% in light) shows whatever is under the plate crisp and unblurred.</item>
+    /// only where no window can be leased (host refusal, no popup-window platform, headless, a chrome with no window
+    /// material).</item>
+    /// <item><b>Ordinary in-window</b> — the engine acrylic + drop shadow, with the authored resting fill restored. A
+    /// frosted popup placed over a live video surface normally never gets here: it leases a window for its material too
+    /// (geometry, <see cref="WantsMaterialWindow"/>). It lands here where that lease is refused or its chrome has none,
+    /// and keeps the acrylic: over the hole the plate draws its tint veil over whatever blur the video presenter supplies,
+    /// replacing the crisp UI the back buffer holds over the hole (<c>AcrylicRecipe.OverVideo</c>, gpu-renderer.md §7.3);
+    /// off the hole it is the ordinary opaque frost of the UI (a Canvas cut to the Now playing panel under its opaque
+    /// ground and text). The flat fill is no stand-in for either: its see-through share (15% in light) shows whatever is
+    /// under the plate crisp and unblurred, which is why inference never chooses it.</item>
     /// </list></summary>
     internal static void SyncWindowedMenuBackdrop(SceneStore scene, OverlayEntry e)
     {
@@ -1188,9 +1233,10 @@ public sealed class OverlayHost : Component
         var plate = e.PlateStyle ?? PopupPlate.Fluent();
         bool osBacked = e.PopupWindowToken >= 0;
         // Only the caller's DECLARATION drops the acrylic for the flat plate (a media transport knows its pickers are
-        // over the video). Geometry cannot tell: a hole's rect says where the video was punched, not whether it still
-        // shows — the Classic/WinUI/Zune Canvas is cut to the panel and painted over by its ground, meta and lyrics, so a
-        // plate over that panel "covers the hole" while it sits over UI the acrylic samples fine.
+        // over the video). Geometry leases the material window (WantsMaterialWindow) but never picks this fallback: a
+        // hole's rect says where the video was punched, not whether it still shows — the Classic/WinUI/Zune Canvas is cut
+        // to the panel and painted over by its ground, meta and lyrics, so a plate over that panel "covers the hole" while
+        // it sits over UI the acrylic samples fine, and the flat plate would show that UI crisp.
         bool overVideo = !osBacked && e.OpaqueSurface;
         // The WinUI fallback policy (Materials.AcrylicEnabled: transparency off / slow effects / energy saver). The
         // recorder already refuses to emit the layer; clearing the scene-side spec too keeps the host's own view of the
@@ -1327,14 +1373,15 @@ public sealed class OverlayHost : Component
                         // chrome manages instead. Shipped as "every menu is windowed", that produced the flat opaque
                         // grey audio-device menu (2026-09-20): no acrylic, no blur, no depth.
                         //
-                        // So: windowed IFF the caller declared the popup may leave the root bounds, AND its chrome
-                        // carries an OS window material. The material clause is a DELIBERATE DEVIATION from WinUI: a
-                        // material-less popup HWND gets no CompositionBackdrop (D3D12Device creates one only for
-                        // DesktopAcrylic), and the engine's in-app acrylic is a backdrop pass of the PRIMARY window's
+                        // So: ESCAPE-windowed IFF the caller declared the popup may leave the root bounds, AND its chrome
+                        // is a menu or a CommandBarFlyout (MayEscapeWindow). The chrome clause is a DELIBERATE DEVIATION
+                        // from WinUI: a material-less popup HWND gets no CompositionBackdrop (D3D12Device creates one only
+                        // for DesktopAcrylic), and the engine's in-app acrylic is a backdrop pass of the PRIMARY window's
                         // composite — a popup swapchain replays its stream directly with no composite behind it, so a
                         // windowed FlyoutPresenter would composite a flat, unfrosted ~0.97-coverage
                         // slab instead of blurred app content (and ConfigurePopupChrome/AnimatePopupOpen/Close would
-                        // all be silent no-ops). Such a popup therefore stays IN-WINDOW even when it asked to escape.
+                        // all be silent no-ops). Such a popup therefore stays IN-WINDOW even when it asked to escape;
+                        // only the material rule below leases one for it, with the desktop acrylic (WindowMaterialFor).
                         //
                         // Everything ELSE about a menu is chrome-keyed, not window-keyed, and is unchanged either way:
                         // FlyoutSurface still builds the two-layer plate+items MenuFlyoutPresenter for
@@ -1354,12 +1401,15 @@ public sealed class OverlayHost : Component
                         // menu fits. Measured in Wavee (--menu-bench, the real right-click path, 2026-10-03): a leased
                         // track menu reached the screen at a median 21.7 ms vs 8.2 ms in-window and cost the UI thread
                         // 5.6 ms vs 1.0 ms per open; the first lease in a process took 16 ms on its own.
-                        // The one exception is the MATERIAL: a popup declared over a video leases even when it fits
-                        // (WantsMaterialWindow), because only the window's compositor material can frost the video plane.
-                        bool wantWindowed = !e.ConstrainToRootBounds
-                                            && WindowMaterialFor(e) != PopupWindowMaterial.None
-                                            && svc.Hooks is { OpenPopupWindow: not null }
-                                            && !e.InWindowByFit;
+                        // The one exception is the MATERIAL: a frosted popup over a video leases even when it fits, and
+                        // even when it may not leave the window at all (WantsMaterialWindow), because only the window's
+                        // compositor material can frost the video plane. "Over a video" is the caller's declaration
+                        // (PopupOptions.OpaqueSurface) OR geometry: a live video surface under the in-window placement
+                        // (InputHooks.VideoUnder), asked once at the first measured placement. Geometry is right whether
+                        // the popup sits over the picture itself or over UI painted on top of the hole: DWM frosts both.
+                        bool canLease = svc.Hooks is { OpenPopupWindow: not null };
+                        bool mayEscape = MayEscapeWindow(e);
+                        bool wantWindowed = canLease && !e.InWindowByFit && (mayEscape || e.WindowForMaterial);
                         // A window leased for its MATERIAL (WantsMaterialWindow) keeps the in-window geometry: the root
                         // bounds are its container, so it sits exactly where the in-window popup would.
                         bool workAreaPlaced = wantWindowed && !e.WindowForMaterial;
@@ -1371,7 +1421,11 @@ public sealed class OverlayHost : Component
                             FlyoutPositioner.Place(in aRect, in popupSize, in container, e.Placement, isWindowed: workAreaPlaced),
                             e.AnchorOffsetX, in aRect);
 
-                        if (wantWindowed && e.PopupWindowToken < 0 && !e.PopupWindowRefused && !e.WindowForMaterial)
+                        // The first-measure question, asked of a popup that may escape (as before) or that could lease for
+                        // its material (a frosted menu/CommandBar/card, constrained or not). Every other popup never
+                        // enters: it stays in-window exactly as it always did, and the video hook is never asked.
+                        if (canLease && !e.InWindowByFit && !e.WindowForMaterial && e.PopupWindowToken < 0 && !e.PopupWindowRefused
+                            && (mayEscape || CarriesWindowMaterial(e)))
                         {
                             var inWindow = ApplyAnchorOffsetX(
                                 FlyoutPositioner.Place(in aRect, in popupSize, in vpRect, e.Placement, isWindowed: false),
@@ -1386,24 +1440,31 @@ public sealed class OverlayHost : Component
                                 place = inWindow;
                                 SyncWindowedMenuBackdrop(scene, e);
                             }
-                            else if (WantsMaterialWindow(e.OpaqueSurface, ParentIsMaterialWindow(svc, e))
-                                     && !NeedsPopupWindow(
+                            else if (WantsMaterialWindow(svc, e, in inWindow)
+                                     && (!mayEscape || !NeedsPopupWindow(
                                             ApplyAnchorOffsetX(
                                                 FlyoutPositioner.Place(in aRect, in popupSize, ReachOf(in container, in vpRect), e.Placement, isWindowed: true),
                                                 e.AnchorOffsetX, in aRect),
-                                            in inWindow, parentWindowed: false))
+                                            in inWindow, parentWindowed: false)))
                             {
-                                // Fits, but declared over a video (or cascading from a menu that is): lease for the
-                                // material, placed with the in-window geometry. "Fits" is judged against everything the
-                                // popup could reach (work area AND window): a borderless full-screen window covers the
-                                // taskbar strip the work area leaves out, and the menu must not shy away from that strip
-                                // only because it now has a window. Latched like InWindowByFit; a refused lease below
-                                // falls back to the in-window placement and the flat plate.
+                                // Over a video (declared, inherited from a cascade, or a live surface under it) and it fits:
+                                // lease for the material, placed with the in-window geometry. "Fits" is judged against
+                                // everything the popup could reach (work area AND window): a borderless full-screen window
+                                // covers the taskbar strip the work area leaves out, and the menu must not shy away from
+                                // that strip only because it now has a window. A popup that may not escape (constrained, or
+                                // a card) has no other placement to compare: its in-window rect is where the window goes,
+                                // so it stays inside the root bounds. An escaping one that does NOT fit takes the escape
+                                // lease below instead, whose window carries the same material. Latched like InWindowByFit;
+                                // a refused lease below falls back to the in-window placement (the flat plate only when
+                                // DECLARED, else the ordinary in-app acrylic: SyncWindowedMenuBackdrop).
                                 e.WindowForMaterial = true;
+                                wantWindowed = true;
                                 place = inWindow;
                             }
-                            else if (!NeedsPopupWindow(in place, in inWindow, ParentIsWindowed(svc, e)))
+                            else if (!mayEscape || !NeedsPopupWindow(in place, in inWindow, ParentIsWindowed(svc, e)))
                             {
+                                // Fits, or may not escape at all: in-window for life. A constrained popup never reaches the
+                                // escape (work-area) lease.
                                 e.InWindowByFit = true;   // latched: decided once, never revisited mid-life
                                 wantWindowed = false;
                                 place = inWindow;
@@ -1437,9 +1498,11 @@ public sealed class OverlayHost : Component
                                 // closedRatio drives the composition open-slide: menus 0.5, cascaded sub-menus 0.67
                                 // (MenuFlyout_Partial.cpp:253 / MenuFlyoutSubItem_Partial.cpp:741); the CommandBar
                                 // chrome passes 0 = NO slide (WinUI CommandBarFlyout opens with its own 83ms body
-                                // fade only — OpeningOpacityStoryboard, CommandBarFlyout_themeresources.xaml:655-658).
+                                // fade only — OpeningOpacityStoryboard, CommandBarFlyout_themeresources.xaml:655-658), and
+                                // so does a card leased for its material (its entrance is the engine-side fade). The
+                                // composition acrylic rounds to the card's own radius (CardRadiusOf).
                                 svc.Hooks!.SetPopupWindowBounds?.Invoke(e.PopupWindowToken, new RectF(place.X, place.Y, pRect.W, pRect.H), place.OpensUp,
-                                    ClosedRatioFor(e));
+                                    ClosedRatioFor(e), CardRadiusOf(e));
                             else
                                 place = ApplyAnchorOffsetX(
                                     FlyoutPositioner.Place(in aRect, in popupSize, in vpRect, e.Placement, isWindowed: false),
@@ -1560,9 +1623,13 @@ public sealed class OverlayHost : Component
                     // major side (SetTransitionParameters, cpp:2028-2051): Top +50 / Bottom −50 on Y, Left +50 / Right −50
                     // on X, Full = 0,0 (fade only, no slide). Stock-Windows TAS_SHOWPOPUP then settles translation over
                     // 367ms cubic-bezier(.1,.9,.2,1), while opacity holds at 0 for 83ms and fades to 1 over 83ms linear.
+                    // A card leased for its material (WindowForMaterial) fades only: its frost is the WINDOW's composition
+                    // acrylic, which stays put (closedRatio 0), and the window is cut to the card plus its shadow margins,
+                    // so a 50px content slide would wipe in against a still frost, clipped at the window edge. CommandBar
+                    // precedent: the frost appears in place, the body fades.
                     scene.Paint(e.SurfaceNode).Opacity = 0f;
                     scene.Mark(e.SurfaceNode, NodeFlags.PaintDirty);
-                    if (PopupEntranceSlide(e.EffectivePlacement, e.OpensUp) is { } slide)
+                    if (e.PopupWindowToken < 0 && PopupEntranceSlide(e.EffectivePlacement, e.OpensUp) is { } slide)
                         anim.Animate(e.SurfaceNode, slide.Channel, slide.From, 0f, PopupTranslateMs, Easing.FluentDecelerate);
                     anim.Animate(e.SurfaceNode, AnimChannel.Opacity, 0f, 1f, OpacityMs, Easing.Linear, delayMs: PopupOpacityDelayMs);
                 }

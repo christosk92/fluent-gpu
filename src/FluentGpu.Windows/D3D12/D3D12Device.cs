@@ -1539,7 +1539,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         if (target.ChromePending && target.Backdrop is { } backdrop)
         {
             ref readonly var m = ref target.PendingChrome;
-            backdrop.ConfigureChrome(m.ContentRectPx, m.OpensUp, m.ClosedRatio, m.CornerRadiusPx);
+            backdrop.ConfigureChrome(m.ContentRectPx, m.OpensUp, m.ClosedRatio, m.CornerRadiusPx, m.Scale);
         }
         target.ChromePending = false;
     }
@@ -6299,7 +6299,7 @@ public sealed unsafe class D3D12Swapchain : ISwapchain
     public void ConfigurePopupChrome(in PopupChromeMetrics m)
     {
         if (BuildPending) { PendingChrome = m; ChromePending = true; return; }   // applied when D3D12Device.InitSwapChain builds it
-        Backdrop?.ConfigureChrome(m.ContentRectPx, m.OpensUp, m.ClosedRatio, m.CornerRadiusPx);
+        Backdrop?.ConfigureChrome(m.ContentRectPx, m.OpensUp, m.ClosedRatio, m.CornerRadiusPx, m.Scale);
     }
     public void AnimatePopupOpen() => Backdrop?.AnimateOpen();
     public void AnimatePopupClose() => Backdrop?.AnimateClose();

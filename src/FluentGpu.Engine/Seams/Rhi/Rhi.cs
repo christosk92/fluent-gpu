@@ -381,9 +381,11 @@ public partial interface IGpuDevice : IDisposable
 /// the (shadow-inset-inflated) popup window. <paramref name="ContentRectPx"/> is the rounded menu plate inside the
 /// window's shadow margins; the acrylic is rounded to it and the open slide = <c>ContentRectPx.H * ClosedRatio</c>.
 /// <paramref name="OpensUp"/> = menu opens upward (anchored at its bottom). <paramref name="ClosedRatio"/> follows
-/// WinUI's MenuPopupThemeTransition (0.5 root menu, 0.67 cascaded submenu).</summary>
+/// WinUI's MenuPopupThemeTransition (0.5 root menu, 0.67 cascaded submenu, 0 = no slide). <paramref name="CornerRadiusPx"/> is
+/// the card's own radius (0 = square). <paramref name="Scale"/> = the owner window's DIP→px scale, which sizes the drop shadow
+/// to the DIP shadow insets independently of the radius.</summary>
 public readonly record struct PopupChromeMetrics(
-    RectF ContentRectPx, bool OpensUp, float ClosedRatio, float CornerRadiusPx, float BorderPx);
+    RectF ContentRectPx, bool OpensUp, float ClosedRatio, float CornerRadiusPx, float BorderPx, float Scale = 1f);
 
 /// <summary>A retained, immutable GPU snapshot of a presented frame (E2): premultiplied colour with alpha, the size of the
 /// target it was captured from. Owned by whoever captured it; <see cref="IDisposable.Dispose"/> releases the texture (the

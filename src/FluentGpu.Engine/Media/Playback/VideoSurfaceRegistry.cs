@@ -634,6 +634,24 @@ public sealed class VideoSurfaceRegistry
         return n;
     }
 
+    /// <summary>True when a live, visible surface's published placement shares area with <paramref name="windowDip"/> (window DIP):
+    /// its content rect, cut by its viewport when one is set (a center-crop shows only the viewport). What the overlay host asks once,
+    /// at a frosted popup's first measured placement, to decide whether the popup's frost must come from an OS popup window
+    /// (<c>InputHooks.VideoUnder</c>). Placement only: a hole painted over by opaque UI still answers true, which is right there too
+    /// (the popup window's material frosts that UI as well). UI thread, like the rest of the registry's UI side. Zero-alloc.</summary>
+    public bool AnyVisibleOverlaps(in RectF windowDip)
+    {
+        if (windowDip.IsEmpty) return false;
+        for (int i = 0; i < MaxSurfaces; i++)
+        {
+            ref Entry e = ref _entries[i];
+            if (!e.InUse || e.ReleasePending || !e.Visible) continue;
+            RectF shown = e.ViewportDip.IsEmpty ? e.RectDip : e.RectDip.Intersect(in e.ViewportDip);
+            if (!shown.IsEmpty && shown.Overlaps(in windowDip)) return true;
+        }
+        return false;
+    }
+
     /// <summary>True while a visible surface follows a scene node (<see cref="SetGeometryNode"/>).</summary>
     public bool HasGeometryNodes
     {

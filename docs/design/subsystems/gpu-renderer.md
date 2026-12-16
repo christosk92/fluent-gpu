@@ -1185,6 +1185,13 @@ frost (over UI, or over the clear colour where the window's Mica shows). And an 
 coverage (`PSAcrylicVideo`, a dual-source blend: out = plate x cov + dst x (1 - cov)) instead of blending over it: the back buffer
 there still holds the UI painted over the hole crisp (a panel's tabs and combo over an edge-to-edge Canvas), which the mini-composite
 already carries blurred into the plate; a source-over veil at 15 % let it through sharp (a menu over the WinUI Now playing Canvas).
+The veil is only as frosted as the presenter's backdrop plates make the video beneath it, so a POPUP over a live video normally does
+not take this path: `OverlayHost` leases an OS popup window for its material (`WantsMaterialWindow`) whenever a frosted menu,
+CommandBar or card's first measured placement lies over a live, visible video surface (`InputHooks.VideoUnder`, backed by
+`VideoSurfaceRegistry.AnyVisibleOverlaps`) or the caller declared it (`PopupOptions.OpaqueSurface`), and DWM blurs the video plane
+behind that window, or the UI painted on the hole, alike. The window keeps the in-window geometry, so a constrained popup stays
+inside the root bounds. Only a declared popup falls back to the flat plate when no window can be leased; an inferred one keeps
+this in-app path.
 
 **Settle-frame ordering (F101).** A resize-settle frame (`resized && keepAlive`) carries its DWM sync hint in the published
 `RenderFrame.SettlePresent` (like `SuppressVsync`), armed by `ApplyPresentPacing` on the presenting thread for exactly the
