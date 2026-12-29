@@ -996,6 +996,11 @@ public sealed partial class InputDispatcher
         // fire on key-up, for a node nothing paints. Drop both, as the park edge does.
         if (!_keyArmed.IsNull && _scene.InCollapsedSubtree(_keyArmed)) CancelKeyArm(fire: false);
         if (!_focused.IsNull && _scene.InCollapsedSubtree(_focused)) SetFocus(NodeHandle.Null);
+        // A removed subtree stays live and drawing until its exit animation settles, but it is gone: the pointer no longer reaches it, and neither
+        // may a key, or every press until the end of the exit goes to the surface that is leaving (F11 out of a full-screen stage, then F11 again).
+        // Dropped as when it is freed (above), with no LostFocus: its components have unmounted, and a commit-on-blur there would undo a cancel.
+        if (!_keyArmed.IsNull && IsInExitingSubtree(_keyArmed)) CancelKeyArm(fire: false);
+        if (!_focused.IsNull && IsInExitingSubtree(_focused)) _focused = NodeHandle.Null;
         if (!_pinchSessionViewport.IsNull && !_scene.IsLive(_pinchSessionViewport)) EndPinchSession();   // a reconciled-away zoom viewport ends the pinch
         PruneDeadSlots();      // every contact's per-pointer down/drag/scroll-drag/pan target dropped if its node died
         Drag.PruneDead();      // an armed/active drag node freed by a reconcile is abandoned (its columns are dead)

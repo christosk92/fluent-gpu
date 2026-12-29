@@ -776,6 +776,8 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     private int _pendingClientW, _pendingClientH;
     private long _pendingSinceQpc;
     private bool _applyingPending;            // inside ApplyPendingBounds's SetWindowPos (its WM_SIZE needs no paint)
+    private bool _changingStyle;              // inside ApplyFullscreenBounds's style change: a WM_SIZE there is not the window's new size
+    private bool _styleChangeSized;           // ...and one arrived, and was not adopted
     private volatile int _pendingGen;         // bumped per deferred request; WM_FG_COMMITBOUNDS carries the one it was posted for
     private volatile int _commitPostedGen;    // the generation a commit was already posted for: later presents do not wait again
     private HANDLE _boundsAppliedEvent;       // auto-reset: the window thread applied the held change (lazy)
@@ -1351,8 +1353,23 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     private void ApplyFullscreenBounds(bool on, nint style, RECT r, string sync, double heldMs)
     {
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        SetWindowLongPtrW(_hwnd, GWL_STYLE, style);
+        // Taking the frame off makes DefWindowProc re-measure the client area from inside SetWindowLongPtr (every entry but the first):
+        // a WM_SIZE with the size of the rect the window is about to leave. The rect on the next line brings the real one, so that size is
+        // not adopted: it used to run two whole host frames inside the change, the first laid out at a size the window never shows, while
+        // the presenting thread waited for the change.
+        _changingStyle = true;
+        _styleChangeSized = false;
+        try { SetWindowLongPtrW(_hwnd, GWL_STYLE, style); }
+        finally { _changingStyle = false; }
         SetOwnWindowPos(r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        // The rect changed nothing (the window already had it), so no WM_SIZE followed: the size from the style change stands after all.
+        RECT client = default;
+        if (_styleChangeSized && GetClientRect(_hwnd, &client) && client.right > 0 && client.bottom > 0
+            && (client.right != _w || client.bottom != _h))
+        {
+            _w = client.right; _h = client.bottom;
+            PaintRequested?.Invoke();
+        }
         NoteFullscreenEdge(on, t0, r, sync, heldMs);
         // Entering fullscreen never un-maximized the window (only its STYLE and rect changed), so in the common case
         // it is still WS_MAXIMIZE-flagged and _windowedRect already IS the maximized geometry — the restore above is
@@ -2547,6 +2564,7 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
                 // Iconic size is 0×0 — adopting it would churn a degenerate swapchain resize + full relayout, and the
                 // zoom edge-detect below would mis-fire on the maximized→minimize edge (IsZoomed false while iconic).
                 if ((nuint)wParam == SIZE_MINIMIZED) { _lastSizeKind = SIZE_MINIMIZED; return true; }
+                if (_changingStyle) { _styleChangeSized = true; return true; }   // not the new size: see ApplyFullscreenBounds
                 if (_inMoveSizeLoop) _sizedInMoveSizeLoop = true;
                 bool heldSizeArrived = false;   // ApplyPendingBounds's own WM_SIZE, at the size the host already rendered
                 {
