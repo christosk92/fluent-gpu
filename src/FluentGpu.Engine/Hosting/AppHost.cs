@@ -10193,6 +10193,12 @@ public sealed partial class AppHost : IDisposable
             var r = roots[i];
             if (!_scene.IsLive(r)) continue;
             if (!_anim.TryGetTransition(r, out var spec) || spec.Anchor != SizeAnchor.Trailing) continue;
+            // A box hidden by Visible = false, or inside one, has no laid-out height to measure against (SetCollapsed zeroes its Bounds and layout
+            // skips what is under it): its shift would come out as its whole content height. Written on the tick that settles the row, that is what
+            // stayed, because a reveal that starts no row (a frame the window resized, a suppressed one) never writes the shift again: the box came
+            // back with its content drawn a box-height above it, unseen and out of reach. The settle's 0 stands; a row still running when the box is
+            // shown again writes the shift from there.
+            if (_scene.InCollapsedSubtree(r)) continue;
             float extent = 0f;
             for (var c = _scene.FirstChild(r); !c.IsNull; c = _scene.NextSibling(c))
             {
