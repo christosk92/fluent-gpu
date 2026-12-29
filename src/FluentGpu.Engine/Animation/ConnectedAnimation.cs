@@ -50,7 +50,12 @@ public readonly record struct ConnectedTransitionRequest(
     string Key,
     ConnectedMotion Motion,
     bool PreserveSourceOpacity = false,
-    bool EnableClipAnimation = false);
+    bool EnableClipAnimation = false)
+{
+    /// <summary>For an eased fly to a scrolling or scaling target, follow its visual bounds on the
+    /// original timeline. Springs and clip morphs continue to use velocity-preserving retargeting.</summary>
+    public bool FollowDestination { get; init; }
+}
 
 public sealed class ConnectedAnimation
 {
@@ -78,6 +83,7 @@ public sealed class ConnectedAnimation
         public bool RestoreTaggedOnExpire;
         public RectF VisibleRect;
         public bool AnimateClip;
+        public bool FollowDestination;
     }
     private readonly Dictionary<string, Snapshot> _pending = new();
     private readonly HashSet<string> _freshlyCaptured = new();   // keys captured by Begin() this frame ⇒ suppress the source's own NoteUntagged reverse-capture
@@ -101,6 +107,7 @@ public sealed class ConnectedAnimation
         public int DetSlot;
         public ConnectedMotion Motion;
         public bool AnimateClip;
+        public bool FollowDestination;
     }
     private readonly List<Flight> _flights = new();
     // The detached rebuild (DetachedFly): the fly renders as a DetachedAnimSlab snapshot (SceneRecorder.RecordDetached)
@@ -254,8 +261,10 @@ public sealed class ConnectedAnimation
     {
         if (ReducedMotion || string.IsNullOrEmpty(request.Key)) return;
         ConnectedMotion motion = NormalizeMotion(request.Motion);
-        if (TryCaptureFlight(request.Key, motion, out Snapshot interrupted))
+        bool follow = request.FollowDestination && !motion.IsSpring && !request.EnableClipAnimation;
+        if (TryCaptureFlight(request.Key, motion, follow, out Snapshot interrupted))
         {
+            interrupted.FollowDestination = follow && !interrupted.AnimateClip;
             Register(request.Key, interrupted);
             _freshlyCaptured.Add(request.Key);
             return;
@@ -266,13 +275,13 @@ public sealed class ConnectedAnimation
             if (kv.Value.Key != request.Key || !_scene.IsLive(kv.Key)) continue;
             ref NodePaint p = ref _scene.Paint(kv.Key);
             if (p.ImageId == 0) continue;
-            var sr = _scene.AbsoluteRect(kv.Key);
+            var sr = follow ? VisualBounds(kv.Key) : _scene.AbsoluteRect(kv.Key);
             if (MorphLog) System.Console.Error.WriteLine($"[morph] Begin key={request.Key} src node={kv.Key.Raw.Index} rect=({sr.X:0},{sr.Y:0},{sr.W:0},{sr.H:0}) img={p.ImageId}");
             Register(request.Key, new Snapshot
             {
                 Rect = sr,
                 ImageId = p.ImageId,
-                Corners = p.Corners,
+                Corners = follow ? RelativeCorners(kv.Key) : p.Corners,
                 Fit = p.ImageFit,
                 Source = kv.Key,
                 Opacity = p.Opacity,
@@ -280,6 +289,7 @@ public sealed class ConnectedAnimation
                 PreserveSourceOpacity = request.PreserveSourceOpacity,
                 VisibleRect = request.EnableClipAnimation ? EffectiveVisibleRect(kv.Key) : RectF.Infinite,
                 AnimateClip = request.EnableClipAnimation,
+                FollowDestination = follow,
             });
             _freshlyCaptured.Add(request.Key);
             return;
@@ -308,7 +318,7 @@ public sealed class ConnectedAnimation
     // exact pixels when the UI owns the rows, the last imported compositor pose when the render thread does - see Begin),
     // transfer the existing image pin to a pending snapshot, and leave the old tagged endpoint culled until the new
     // destination mounts. The app flips its Flow.Show signal immediately after this call.
-    private bool TryCaptureFlight(string key, ConnectedMotion requested, out Snapshot snapshot)
+    private bool TryCaptureFlight(string key, ConnectedMotion requested, bool follow, out Snapshot snapshot)
     {
         for (int i = _flights.Count - 1; i >= 0; i--)
         {
@@ -321,7 +331,7 @@ public sealed class ConnectedAnimation
             {
                 Rect = PresentedRect(f.Overlay),
                 ImageId = f.ImageId,
-                Corners = p.Corners,
+                Corners = follow && !f.AnimateClip ? RelativeCorners(f.Overlay) : p.Corners,
                 Fit = p.ImageFit,
                 Source = f.Dest,
                 Opacity = p.Opacity,
@@ -350,8 +360,13 @@ public sealed class ConnectedAnimation
         return new RectF(cx - w * 0.5f, cy - h * 0.5f, w, h);
     }
 
-    // Recompose the recorder's node-local→window transform without allocating an ancestor list. Connected captures are
-    // rare edge work, while Tick65 uses this only for the one or two live flights that explicitly requested clip motion.
+    private RectF VisualBounds(NodeHandle node)
+    {
+        ref RectF b = ref _scene.Bounds(node);
+        return WorldTransform(node).TransformBounds(new RectF(0f, 0f, b.W, b.H));
+    }
+
+    // Recompose the recorder's node-local→window transform without allocating an ancestor list.
     private Affine2D WorldTransform(NodeHandle node)
     {
         NodeHandle parent = _scene.Parent(node);
@@ -378,8 +393,7 @@ public sealed class ConnectedAnimation
     private RectF EffectiveVisibleRect(NodeHandle node)
     {
         if (!_scene.IsLive(node)) return default;
-        ref RectF nb = ref _scene.Bounds(node);
-        RectF visible = WorldTransform(node).TransformBounds(new RectF(0f, 0f, nb.W, nb.H));
+        RectF visible = VisualBounds(node);
         for (NodeHandle n = node; !n.IsNull; n = _scene.Parent(n))
         {
             ref NodePaint p = ref _scene.Paint(n);
@@ -485,6 +499,7 @@ public sealed class ConnectedAnimation
                 NodeHandle dest = FindDest(key, snap.Source, out RectF destRect);
                 if (!dest.IsNull)
                 {
+                    if (snap.FollowDestination) destRect = VisualBounds(dest);
                     BeginFly(key, in snap, destRect, _scene.Paint(dest).Corners, dest);
                     _pending.Remove(key);                       // claimed: the pin transfers to the flight
                 }
@@ -579,12 +594,27 @@ public sealed class ConnectedAnimation
         return false;
     }
 
+    // A scroll-linked ancestor can scale the artwork without changing its local radius.
+    // Interpolate radius fractions for a moving target so a circle stays circular at every size.
+    private CornerRadius4 RelativeCorners(NodeHandle node)
+    {
+        ref var b = ref _scene.Bounds(node);
+        return LerpCorners(default, _scene.Paint(node).Corners, 1f / MathF.Max(1f, MathF.Min(b.W, b.H)));
+    }
+
     // Morph the overlay's corner rounding from the source's to the dest's over the fly — a circular artist cover squares
     // into a card slot. A no-op when both are the same radius (albums). Progress tracks the scale spring (source → identity).
     private void MorphCorners(in Flight f)
     {
         if (!_scene.IsLive(f.Overlay)) return;
         ref NodePaint p = ref _scene.Paint(f.Overlay);
+        if (f.FollowDestination)
+        {
+            ref var b = ref _scene.Bounds(f.Overlay);
+            var relative = LerpCorners(f.SrcCorners, f.DestCorners, FlightProgress(in f, in p.LocalTransform));
+            p.Corners = LerpCorners(default, relative, MathF.Min(b.W, b.H));
+            return;
+        }
         float span = 1f - f.Sx0;
         float prog = MathF.Abs(span) < 0.001f ? 1f : Math.Clamp((p.LocalTransform.M11 - f.Sx0) / span, 0f, 1f);
         p.Corners = LerpCorners(f.SrcCorners, f.DestCorners, prog);
@@ -619,7 +649,7 @@ public sealed class ConnectedAnimation
         p.VisualKind = VisualKind.Image;
         p.ImageId = snap.ImageId;
         p.ImageFit = snap.Fit;
-        p.Corners = snap.Corners;
+        p.Corners = snap.FollowDestination ? LerpCorners(default, snap.Corners, MathF.Min(dest.W, dest.H)) : snap.Corners;
         ref RectF b = ref _scene.Bounds(ov);
         b = dest;   // the overlay's model box IS the dest rect; the seed transform places it at the source initially
         _scene.SetFlagsRaw(ov, (_scene.Flags(ov) & ~NodeFlags.HitTestVisible) | NodeFlags.Visible);   // never intercept input
@@ -694,7 +724,7 @@ public sealed class ConnectedAnimation
             Key = key,
             ImageId = snap.ImageId,
             SrcCorners = snap.Corners,
-            DestCorners = destCorners,
+            DestCorners = snap.FollowDestination ? RelativeCorners(destNode) : destCorners,
             Sx0 = sx,
             Sy0 = sy,
             Tx0 = tx,
@@ -704,6 +734,7 @@ public sealed class ConnectedAnimation
             DetSlot = detSlot,
             Motion = motion,
             AnimateClip = animateClip,
+            FollowDestination = snap.FollowDestination,
         });
     }
 
@@ -739,8 +770,10 @@ public sealed class ConnectedAnimation
             // target across the whole window reads worse than a cut.
             if (_scene.IsLive(f.Dest) && OnLiveTree(f.Dest))
             {
-                RectF cur = _scene.AbsoluteRect(f.Dest);
-                if (cur.W > 1f && cur.H > 1f && RectDiffers(in cur, in f.DestRect, 1f))
+                RectF cur = f.FollowDestination ? VisualBounds(f.Dest) : _scene.AbsoluteRect(f.Dest);
+                if (f.FollowDestination)
+                    FollowVisualBounds(in f, in cur);
+                else if (cur.W > 1f && cur.H > 1f && RectDiffers(in cur, in f.DestRect, 1f))
                 {
                     if (RectDiffers(in cur, in f.DestRect, BigJumpPx))
                     {
@@ -880,6 +913,28 @@ public sealed class ConnectedAnimation
     private static bool RectDiffers(in RectF a, in RectF b, float eps) =>
         MathF.Abs(a.X - b.X) > eps || MathF.Abs(a.Y - b.Y) > eps ||
         MathF.Abs(a.W - b.W) > eps || MathF.Abs(a.H - b.H) > eps;
+
+    // An eased flight already draws lerp(source, initial destination, progress). Add progress
+    // times the destination's visual displacement. Adjust the box under the animated transform
+    // (scale about centre), never its channels: repeated wheel input cannot restart the tween.
+    private void FollowVisualBounds(in Flight f, in RectF target)
+    {
+        if (!_scene.IsLive(f.Overlay) || target.W <= 0f || target.H <= 0f) return;
+        ref RectF box = ref _scene.Bounds(f.Overlay);
+        var t = _scene.Paint(f.Overlay).LocalTransform;
+        if (t.M11 <= 0f || t.M22 <= 0f) return;
+        var initial = f.DestRect;
+        float progress = FlightProgress(in f, in t);
+        float dw = (target.W - initial.W) * progress;
+        float dh = (target.H - initial.H) * progress;
+        float w = initial.W + dw / t.M11, h = initial.H + dh / t.M22;
+        var next = new RectF(
+            initial.X + (target.X - initial.X) * progress + (initial.W + dw - w) * .5f,
+            initial.Y + (target.Y - initial.Y) * progress + (initial.H + dh - h) * .5f, w, h);
+        if (SameRect(in box, in next)) return;
+        box = next;
+        _scene.Mark(f.Overlay, NodeFlags.PaintDirty);
+    }
 
     /// <summary>Re-aim an in-flight fly at the dest's LIVE rect: re-base the overlay's model box on the new rect and
     /// recompute the transform so the CURRENT visual rect is unchanged this frame (no visible discontinuity), then

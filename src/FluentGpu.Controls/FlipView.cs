@@ -21,7 +21,7 @@ public static class FlipView
     /// <summary>String-item convenience: each entry renders centered at 20px primary text.</summary>
     public static Element Create(IReadOnlyList<string> items, float width = 400f, float height = 240f,
                                  Signal<int>? selectedIndex = null, Action<int>? onChange = null,
-                                 bool useTouchAnimationsForAllNavigation = true, bool vertical = false)
+                                 bool useTouchAnimationsForAllNavigation = true, bool vertical = false, ColorF? background = null)
     {
         var cells = new Element[items.Count];
         for (int i = 0; i < items.Count; i++)
@@ -30,19 +30,20 @@ public static class FlipView
                 AlignItems = FlexAlign.Center, Justify = FlexJustify.Center,
                 Children = [new TextEl(items[i]) { Size = 20f, Color = Tok.TextPrimary }],
             };
-        return Create(cells, width, height, selectedIndex, onChange, useTouchAnimationsForAllNavigation, vertical);
+        return Create(cells, width, height, selectedIndex, onChange, useTouchAnimationsForAllNavigation, vertical, background);
     }
 
     /// <summary>Arbitrary per-item content (the WinUI FlipViewItem surface — FlipViewItem_themeresources.xaml:23-25).
     /// Each item fills its page cell (FlipViewItem Horizontal/VerticalContentAlignment = Stretch, :17-18).
     /// <paramref name="selectedIndex"/> is live-controlled: a changed value navigates the view (the Selector
     /// SelectedIndex DP, FlipView_Partial.cpp:1607-1613); internal navigation reports through
-    /// <paramref name="onChange"/> (SelectionChanged).</summary>
+    /// <paramref name="onChange"/> (SelectionChanged). The optional <paramref name="background"/> overrides
+    /// FlipViewBackground. Use ColorF.Transparent to keep the surface behind the pages visible.</summary>
     public static Element Create(IReadOnlyList<Element> items, float width = 400f, float height = 240f,
                                  Signal<int>? selectedIndex = null, Action<int>? onChange = null,
-                                 bool useTouchAnimationsForAllNavigation = true, bool vertical = false)
+                                 bool useTouchAnimationsForAllNavigation = true, bool vertical = false, ColorF? background = null)
         => Embed.Comp(new Props(items, width, height, selectedIndex, onChange,
-                                useTouchAnimationsForAllNavigation, vertical),
+                                useTouchAnimationsForAllNavigation, vertical, background),
                       () => new FlipViewCore());
 
     /// <summary>Controlled props RE-PUSHED to the core (<c>Embed.Comp(props, …)</c>) — a reused ComponentEl never
@@ -50,7 +51,7 @@ public static class FlipView
     /// (the SelectorBar/PipsPager convention). The selected index is a caller <see cref="Signal{T}"/> read directly
     /// (null ⇒ auto-materialize); navigation WRITES it then fires OnChange, a programmatic write re-skins with no echo.</summary>
     internal sealed record Props(IReadOnlyList<Element> Items, float Width, float Height, Signal<int>? SelectedIndex,
-                                 Action<int>? OnChange, bool UseTouchAnimations, bool Vertical);
+                                 Action<int>? OnChange, bool UseTouchAnimations, bool Vertical, ColorF? Background);
 }
 
 /// <summary>The stateful core: the clamped Selector index, the sliding item strip, the 3s-fading navigation bars,
@@ -443,7 +444,7 @@ internal sealed class FlipViewCore : Component
             Direction = vertical ? (byte)1 : (byte)0,
             Width = w, Height = h,
             Corners = Radii.ControlAll,    // CornerRadius = ControlCornerRadius (FlipView_themeresources.xaml:98)
-            Fill = Tok.FillSolidBase,      // FlipViewBackground = SolidBackgroundFillColorBaseBrush (:6)
+            Fill = props.Background ?? Tok.FillSolidBase,      // FlipViewBackground = SolidBackgroundFillColorBaseBrush (:6)
             ClipToBounds = true,
             Focusable = true,              // the frame is the keyboard-navigation focus proxy (TabNavigation=Once, :80)
             OnKeyDown = OnKey,
