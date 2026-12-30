@@ -615,7 +615,11 @@ collapsed hero stops taking input below its presented edge **without a relayout*
 `NodePaint.CollapseCut` — a `ClipRect` open on its top, left and right (the `StickyClipSpan` sentinel) — and the
 recorder and hit-testing cut the node's children (paint and input) at the EXACT presented edge only: a leading
 collapse needs no `ClipToBounds`, and a child drawing above the node's top (a `.StretchFromTop()` photo in a top
-overscroll) keeps those pixels. A `ClipToBounds` node keeps exactly its box clip (the cut adds nothing to it).
+overscroll) keeps those pixels. A `ClipToBounds` node keeps exactly its box clip (the cut adds nothing to it). The
+recorder intersects with `NodePaint.AboveCut(presented)`, a rect that opens upwards by `CollapseReach` (16384 DIP) and not
+by the sentinel: a pinned node is a slice of its own and is recorded under an infinite clip, and a rect is a corner and a
+size, so from a top at -1e9 its bottom would come in steps of 64 DIP and the clip would still read as infinite (no slice
+inside the node would be cut at all).
 
 ### 7.2 Authoring (`ScrollEffectDsl` on any `Element`)
 

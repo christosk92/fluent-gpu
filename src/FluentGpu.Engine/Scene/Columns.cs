@@ -231,6 +231,16 @@ public record struct NodePaint
     /// sentinel's magnitude) is float-rounded to a few DIP, so it is only an approximation for a generic reader.</para></summary>
     public static RectF CollapseCut(float bottom) => RectF.FromLTRB(-StickyClipSpan, -StickyClipSpan, StickyClipSpan, bottom);
 
+    /// <summary>How far above a collapsing node its cut stays open: further than anything draws there, and near enough that a float still
+    /// carries the cut edge exactly (<see cref="AboveCut"/>).</summary>
+    public const float CollapseReach = 16384f;
+
+    /// <summary>What a collapse cuts its children to: everything above the bottom edge of <paramref name="presented"/> (the node's presented
+    /// rect). A slice is recorded under <see cref="RectF.Infinite"/>, and a rect is a corner and a size: cut from a top that far away, its
+    /// bottom comes only in steps of 64 DIP, and the clip still reads as infinite, so no child slice is cut at all.</summary>
+    public static RectF AboveCut(in RectF presented)
+        => RectF.FromLTRB(-StickyClipSpan, presented.Y - CollapseReach, StickyClipSpan, presented.Bottom);
+
     /// <summary>True when <paramref name="clip"/> is a <see cref="CollapseCut"/> (its top is open).</summary>
     public static bool IsCollapseCut(in RectF clip) => !clip.IsInfinite && clip.Y <= -StickyClipSpan;
 

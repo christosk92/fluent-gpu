@@ -2386,9 +2386,7 @@ internal sealed partial class SceneRecordingContext
             childClip = childClip.Intersect(deviceBounds);
         if (cutOnly)
         {
-            float cutBottom = deviceBounds.Bottom;
-            if (cutBottom < childClip.Bottom)
-                childClip = cutBottom > childClip.Y ? new RectF(childClip.X, childClip.Y, childClip.W, cutBottom - childClip.Y) : default;
+            if (deviceBounds.Bottom < childClip.Bottom) childClip = childClip.Intersect(NodePaint.AboveCut(in deviceBounds));
         }
         else if (!collapseCut && !nodeClipRect.IsInfinite)
             childClip = childClip.Intersect(world.TransformBounds(nodeClipRect));
