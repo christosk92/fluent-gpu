@@ -597,6 +597,9 @@ public sealed partial class SliceRecorder
         /// <summary>A SCALING composited transition layer's Main slice (SetScalable): it only carries its opacity group's Layer
         /// slice, which spends the one effect share the pair costs, so it spends none.</summary>
         Carrier,
+        /// <summary>A translation cut whose root is fully transparent (a header's pieces that have left, a bar's that have not come): it shows nothing, so
+        /// it spends none. The opacity is its root's own state, so the pass that shows it walks the containing slice and its cut asks for a share then.</summary>
+        Hidden,
     }
 
     private void CountBudget(ref Rec r)
@@ -607,6 +610,10 @@ public sealed partial class SliceRecorder
             case BudgetClass.Acrylic: _acrylics++; if (r.Held) { r.Held = false; _acrylicHeld--; } break;
             case BudgetClass.FreeFade: _freeFades++; break;
             case BudgetClass.Carrier: break;
+            case BudgetClass.Hidden:
+                // the pass that hides it still counts the share it held: what a pass admits never depends on where in the walk the slice went transparent
+                if (r.Held) { r.Held = false; _effectHeld--; _effects++; }
+                break;
             default: _effects++; if (r.Held) { r.Held = false; _effectHeld--; } break;
         }
     }

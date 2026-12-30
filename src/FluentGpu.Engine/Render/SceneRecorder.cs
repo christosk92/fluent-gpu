@@ -1407,8 +1407,9 @@ internal sealed partial class SceneRecordingContext
         // spends the one share the pair costs (ScaledCutAllowed asks for it; BudgetClass.Carrier).
         bool scaleCandidate = pose == SliceRecorder.PoseKind.Effect && p.CompositeLayer
             && (p.LocalTransform.M11 != 1f || p.LocalTransform.M22 != 1f || p.LocalTransform.M12 != 0f || p.LocalTransform.M21 != 0f);
+        bool hidden = pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && parentOpacity * p.Opacity <= 0.001f;   // shows nothing: BudgetClass.Hidden
         if (stats.InlineLayerDepth > 0
-            || (pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && !sl.EffectBudgetFor(idx, node.Raw.Gen, SliceRole.Main)))
+            || (pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && !hidden && !sl.EffectBudgetFor(idx, node.Raw.Gen, SliceRole.Main)))
         {
             if (pose == SliceRecorder.PoseKind.Effect) sl.NoteFolded();
             if (stats.InlineLayerDepth == 0) sl.NoteRefusedCut(stats.CurSlot);   // a budget decision a later pass may reverse
@@ -1418,7 +1419,7 @@ internal sealed partial class SceneRecordingContext
         SliceKind kind = pose == SliceRecorder.PoseKind.Content ? SliceKind.Scroll : SliceKind.Effect;
         int slot = sl.FindOrCreate(idx, node.Raw.Gen, SliceRole.Main, kind);
         if (slot < 0) { sl.NoteRefusedCut(stats.CurSlot); sl.AddBaked(stats.CurSlot, node, p.LocalTransform); return false; }
-        sl.SetBudget(slot, SliceRecorder.BudgetClass.Effect);
+        sl.SetBudget(slot, hidden ? SliceRecorder.BudgetClass.Hidden : SliceRecorder.BudgetClass.Effect);
 
         float ox = b.W * p.OriginX, oy = b.H * p.OriginY;
         Affine2D baseWorld = parentWorld.Translate(b.X, b.Y);
