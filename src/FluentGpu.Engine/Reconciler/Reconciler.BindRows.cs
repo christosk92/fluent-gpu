@@ -120,6 +120,7 @@ public sealed partial class TreeReconciler
     private void ReleaseComp(CompEntry entry)
     {
         Runtime.Rows.Dispose(entry.Row);
+        if (entry.Comp.FollowsLayout) _layoutFollowers.Remove(entry);
         int idx = (int)entry.Node.Raw.Index;
         if (idx < _compIdAtNode.Length && _compIdAtNode[idx] == entry.Id) _compIdAtNode[idx] = 0;
         _compById[entry.Id] = null;

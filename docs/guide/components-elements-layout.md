@@ -15,7 +15,7 @@ them in `Render()` and return the root. Build them with the `Ui.*` helpers (ters
 | `BoxEl` | `VStack`/`HStack`/`Panel`/`ZStack`/`Card`/`Layer`/`Divider`/`Pill` | container + optional surface (fill/border/shadow/gradient/acrylic), the workhorse |
 | `TextEl` | `Text`/`Heading`/`Icon` | a text/glyph run |
 | `ImageEl` | `Image` | async, cached, residency-pinned bitmap (album art) |
-| `ScrollEl` | `ScrollView` | clipping, scrolling viewport over one (oversized) child |
+| `ScrollEl` | `ScrollView` | clipping, scrolling viewport over one (oversized) child; `Scrolls = false` makes it a plain column on the same nodes (a rail that rides the page's scroller in another arrangement) |
 | `SeriesEl` | `new SeriesEl { … }` (see [SeriesEl](#seriesel-a-bound-sample-series)) | a baseline area, a mirrored area or a stroke ribbon through ≤ 512 BOUND samples — per-frame geometry with no `PathData` |
 | `GridEl` | `Grid`/`UniformGrid`/`AutoGrid` | CSS-grid container (Pixel/Star/Auto tracks) |
 | `VirtualListEl` | `Virtual.List/Grid/VariableList/Custom`, `Repeater.ItemsRepeater` | virtualized collection (10k+ rows) |

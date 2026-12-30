@@ -485,6 +485,13 @@ extent, in the same frame the viewport first lays out:
 - Gates: `Engine.Tests/ScrollFirstLayoutTests` (state after exactly one frame: plain, 2,000-row list, clamp, unknown key,
   KeepAlive) and the VerticalSlice `scroll-first-layout` suite (the same plus zero hot-phase allocation after a restore).
 
+**A viewport that does not scroll (`ScrollEl.Scrolls = false`, as built 2026-12-30).** The element is then a plain column
+around its content, on the same nodes: for a part that scrolls by itself in one arrangement of a page (a side rail) and
+rides the page's own scroller in another (a head over the list). Turning it off and on keeps the subtree, its state and its
+running motion. While it is off there is no `ScrollState` row (`SceneStore.DropScroll`), so the viewport clips nothing, takes
+no wheel, touch or key and draws no scrollbar; `ScrollCtx.Nearest` hands its content the next scroller out, and the scroll
+effects in it follow that one. The offset is saved under `ScrollKey` and restored when it scrolls again.
+
 **Observation.** `ScrollCtx.Nearest` (`Hooks/ScrollHooks.cs`) is provided by every `ScrollEl`/`VirtualListEl` to its
 content. `Component.UseScroll(handle?)` → `ScrollObservation(Offset, Motion, AtStart, AtEnd, Extent, Viewport)` for the
 nearest scroller (or `ScrollObservation.None`); `UseScrollProgress(in0, in1, handle?)` → a memoized
@@ -608,7 +615,11 @@ collapsed hero stops taking input below its presented edge **without a relayout*
 `NodePaint.CollapseCut` — a `ClipRect` open on its top, left and right (the `StickyClipSpan` sentinel) — and the
 recorder and hit-testing cut the node's children (paint and input) at the EXACT presented edge only: a leading
 collapse needs no `ClipToBounds`, and a child drawing above the node's top (a `.StretchFromTop()` photo in a top
-overscroll) keeps those pixels. A `ClipToBounds` node keeps exactly its box clip (the cut adds nothing to it).
+overscroll) keeps those pixels. A `ClipToBounds` node keeps exactly its box clip (the cut adds nothing to it). The
+recorder intersects with `NodePaint.AboveCut(presented)`, a rect that opens upwards by `CollapseReach` (16384 DIP) and not
+by the sentinel: a pinned node is a slice of its own and is recorded under an infinite clip, and a rect is a corner and a
+size, so from a top at -1e9 its bottom would come in steps of 64 DIP and the clip would still read as infinite (no slice
+inside the node would be cut at all).
 
 ### 7.2 Authoring (`ScrollEffectDsl` on any `Element`)
 

@@ -706,6 +706,17 @@ it is no longer an amendment request.
 > deterministic and seam-clean. The ≤1-frame latency is acceptable for measure-driven adjustments and matches the
 > rest of the loop's N+1 discipline.)
 
+> **THE ONE SAME-FRAME RENDER (as built 2026-12-30): `Component.FollowsLayout`.** A component that plans from where layout
+> put its own parts writes a signal from their `OnBoundsChanged` and reads it in `Render`. The frame's own layout (phase 6)
+> delivers before the settle loop, so the plan is right there. A size that eases THROUGH layout (`SizeMode.Reflow`: a
+> docking panel, a header's height across a tier) moves the parts in phase 7, after the last render, so the plan would
+> trail the picture by one frame for as long as it eases. A component that overrides `FollowsLayout => true` renders again
+> at phase 7.055, after the reflow, relayout and flow passes and only when one of them delivered measured bounds
+> (`FlexLayout.BoundsDeliveries`). It is the render the next flush would have run, never an extra one, and never a loop: the
+> pass runs once. A follower below a component that waits to render too waits with it. The render is past the capture of the
+> frame's layout transitions, so a part it re-arranges does not glide: use it for a plan (scroll-effect ranges, a room's
+> width), not for a new arrangement.
+
 ### 4.3 The effect queue — global, ordered BOTTOM-UP, drained at the two phase boundaries
 
 > **RATIFIED (folds P9 — intra-phase effect ordering is child-before-parent).** React commits effects

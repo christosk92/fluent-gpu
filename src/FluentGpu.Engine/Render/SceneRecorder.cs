@@ -481,6 +481,9 @@ internal sealed partial class SceneRecordingContext
     {
         public bool HasBounds;
         public RectF SubtreeBounds;
+        /// <summary>The subtree holds a slice that rides a composite pose: <see cref="SubtreeBounds"/> is where it painted at record time, not
+        /// where it paints now (<see cref="DrawSpan.Posed"/>).</summary>
+        public bool Posed;
 
         public void Include(in RectF bounds)
         {
@@ -493,6 +496,7 @@ internal sealed partial class SceneRecordingContext
 
         public void Include(in SpanRecordResult other)
         {
+            Posed |= other.Posed;
             if (other.HasBounds) Include(other.SubtreeBounds);
         }
     }
@@ -1403,8 +1407,9 @@ internal sealed partial class SceneRecordingContext
         // spends the one share the pair costs (ScaledCutAllowed asks for it; BudgetClass.Carrier).
         bool scaleCandidate = pose == SliceRecorder.PoseKind.Effect && p.CompositeLayer
             && (p.LocalTransform.M11 != 1f || p.LocalTransform.M22 != 1f || p.LocalTransform.M12 != 0f || p.LocalTransform.M21 != 0f);
+        bool hidden = pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && parentOpacity * p.Opacity <= 0.001f;   // shows nothing: BudgetClass.Hidden
         if (stats.InlineLayerDepth > 0
-            || (pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && !sl.EffectBudgetFor(idx, node.Raw.Gen, SliceRole.Main)))
+            || (pose == SliceRecorder.PoseKind.Effect && !scaleCandidate && !hidden && !sl.EffectBudgetFor(idx, node.Raw.Gen, SliceRole.Main)))
         {
             if (pose == SliceRecorder.PoseKind.Effect) sl.NoteFolded();
             if (stats.InlineLayerDepth == 0) sl.NoteRefusedCut(stats.CurSlot);   // a budget decision a later pass may reverse
@@ -1414,7 +1419,7 @@ internal sealed partial class SceneRecordingContext
         SliceKind kind = pose == SliceRecorder.PoseKind.Content ? SliceKind.Scroll : SliceKind.Effect;
         int slot = sl.FindOrCreate(idx, node.Raw.Gen, SliceRole.Main, kind);
         if (slot < 0) { sl.NoteRefusedCut(stats.CurSlot); sl.AddBaked(stats.CurSlot, node, p.LocalTransform); return false; }
-        sl.SetBudget(slot, SliceRecorder.BudgetClass.Effect);
+        sl.SetBudget(slot, hidden ? SliceRecorder.BudgetClass.Hidden : SliceRecorder.BudgetClass.Effect);
 
         float ox = b.W * p.OriginX, oy = b.H * p.OriginY;
         Affine2D baseWorld = parentWorld.Translate(b.X, b.Y);
@@ -1511,6 +1516,8 @@ internal sealed partial class SceneRecordingContext
                 : SliceRecorder.Offset(res.SubtreeBounds, ownDx, ownDy);
             result.Include(clip.IsInfinite ? painted : painted.Intersect(clip));
         }
+        // A scroll content never leaves its viewport's clip; an effect's pose can carry it anywhere, with nothing recorded again.
+        result.Posed = pose == SliceRecorder.PoseKind.Effect;
         return true;
     }
 
@@ -1992,6 +1999,7 @@ internal sealed partial class SceneRecordingContext
                         var painted = new SpanRecordResult();
                         RectF at = SliceRecorder.Offset(res.SubtreeBounds, layerDx, layerDy);
                         painted.Include(clip.IsInfinite ? at : at.Intersect(clip));
+                        painted.Posed = true;
                         return painted;
                     }
                     return res;
@@ -2168,7 +2176,7 @@ internal sealed partial class SceneRecordingContext
                     sl.Keep(selfSlot);
                     spans.Store((int)node.Raw.Index, node.Raw.Gen, spanFrame, spanInputSig, in kept, sl.CurGen(selfSlot), selfSlot);
                     stats.SpansReused++;
-                    var keptResult = new SpanRecordResult();
+                    var keptResult = new SpanRecordResult { Posed = kept.Posed };
                     keptResult.Include(kept.SubtreeBounds);
                     return keptResult;
                 }
@@ -2214,7 +2222,7 @@ internal sealed partial class SceneRecordingContext
                 spans.Store((int)node.Raw.Index, node.Raw.Gen, spanFrame, spanInputSig, in currentSpan, stats.CurGen, stats.CurSlot);
                 stats.SpansReused++;
                 stats.SpanBytesCopied += span.ByteLength;
-                var copiedResult = new SpanRecordResult();
+                var copiedResult = new SpanRecordResult { Posed = span.Posed };
                 copiedResult.Include(span.SubtreeBounds);
                 return copiedResult;
             }
@@ -2379,9 +2387,7 @@ internal sealed partial class SceneRecordingContext
             childClip = childClip.Intersect(deviceBounds);
         if (cutOnly)
         {
-            float cutBottom = deviceBounds.Bottom;
-            if (cutBottom < childClip.Bottom)
-                childClip = cutBottom > childClip.Y ? new RectF(childClip.X, childClip.Y, childClip.W, cutBottom - childClip.Y) : default;
+            if (deviceBounds.Bottom < childClip.Bottom) childClip = childClip.Intersect(NodePaint.AboveCut(in deviceBounds));
         }
         else if (!collapseCut && !nodeClipRect.IsInfinite)
             childClip = childClip.Intersect(world.TransformBounds(nodeClipRect));
@@ -3708,7 +3714,8 @@ internal sealed partial class SceneRecordingContext
                 dl.OpcodeStats.Minus(in spanOpcodeStart),
                 world,
                 result.SubtreeBounds,
-                IsClipComplete(result.SubtreeBounds, in clip));
+                IsClipComplete(result.SubtreeBounds, in clip),
+                Posed: result.Posed);
             spans!.Store((int)node.Raw.Index, node.Raw.Gen, spanFrame, spanInputSig, in span, stats.CurGen, stats.CurSlot);
             spans.StoreSelf((int)node.Raw.Index, in visualBounds);
             if ((flags & NodeFlags.Scrollable) != 0 && scene.HasScroll(node))

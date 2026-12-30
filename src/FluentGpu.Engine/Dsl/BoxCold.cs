@@ -150,6 +150,7 @@ internal sealed class BoxColdInput : IEquatable<BoxColdInput>
     public bool HitTestPassThrough;
     public Edges4 HitSlop;
     public bool? TabStop;
+    public Prop<bool> TabSkip;
     public Edges4? FocusVisualMargin;
     public bool BlocksDragArm;
     public bool ClaimsDescendantDrag;
@@ -182,6 +183,7 @@ internal sealed class BoxColdInput : IEquatable<BoxColdInput>
             && EqualityComparer<bool>.Default.Equals(HitTestPassThrough, o.HitTestPassThrough)
             && EqualityComparer<Edges4>.Default.Equals(HitSlop, o.HitSlop)
             && EqualityComparer<bool?>.Default.Equals(TabStop, o.TabStop)
+            && EqualityComparer<Prop<bool>>.Default.Equals(TabSkip, o.TabSkip)
             && EqualityComparer<Edges4?>.Default.Equals(FocusVisualMargin, o.FocusVisualMargin)
             && EqualityComparer<bool>.Default.Equals(BlocksDragArm, o.BlocksDragArm)
             && EqualityComparer<bool>.Default.Equals(ClaimsDescendantDrag, o.ClaimsDescendantDrag)

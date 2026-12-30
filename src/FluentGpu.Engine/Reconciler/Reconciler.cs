@@ -1216,7 +1216,7 @@ public sealed partial class TreeReconciler
                 Mount(content, nse.Content);
                 MarkLayoutShape(node);
             }
-            _scene.ScrollRef(node).ContentNode = content;
+            if (nse.Scrolls) _scene.ScrollRef(node).ContentNode = content;
             return;
         }
 
@@ -1472,7 +1472,26 @@ public sealed partial class TreeReconciler
         if (IsPersistSlot(ce)) MountPersistSlot(node, entry, ((PersistProps)ce.Props!).Key);
         FluentGpu.Hosting.MountProf.Exit();
         comp.Context.ArrivedWhole = _arrivingWhole > 0;   // mounted with an arriving page: its first render's UseTransition lands (ArriveWhole)
+        if (comp.FollowsLayout) _layoutFollowers.Add(entry);
         entry.RunNow();                                   // first render + child mount (deferred if mounted parked)
+    }
+
+    /// <summary>The mounted components that render again when a phase-7 layout moves what they measured (<see cref="Component.FollowsLayout"/>).</summary>
+    private readonly List<CompEntry> _layoutFollowers = new();
+
+    /// <summary>Render the layout followers whose measured parts moved since the frame's flush. One below a component that waits to render too waits with it
+    /// (ancestors first, as in a flush). True when one rendered: the caller lays out what it changed.</summary>
+    internal bool RenderLayoutFollowers()
+    {
+        bool ran = false;
+        for (int i = 0; i < _layoutFollowers.Count; i++)
+        {
+            var entry = _layoutFollowers[i];
+            if (!Runtime.Rows.IsPendingRun(entry.Row) || AncestorRenderPending(entry.Node)) continue;
+            Runtime.Rows.RunIfNecessary(entry.Row);
+            ran = true;
+        }
+        return ran;
     }
 
     private void RunComponent(NodeHandle node, CompEntry entry)
@@ -3049,6 +3068,12 @@ public sealed partial class TreeReconciler
             var fx = NewBind<bool>(b, static e => e is BoxEl x ? x.HitTestVisible : default);
             AddBinding(node, fx.Start(node, static f => f.Rec.FireBoxHitTestVisible((Bind<bool>)f)));
         }
+        if (Wire(b.TabSkip.IsBound, p?.TabSkip.IsBound == true))
+        {
+            // As HitTestVisible: the focus walk reads the live scene, so a flip paints nothing.
+            var fx = NewBind<bool>(b, static e => e is BoxEl x ? x.TabSkip : default);
+            AddBinding(node, fx.Start(node, static f => f.Rec.FireBoxTabSkip((Bind<bool>)f)));
+        }
         if (Wire(b.Fill.IsBound, p?.Fill.IsBound == true))
         {
             var fx = NewBind<ColorF>(b, static e => e is BoxEl x ? x.Fill : default);
@@ -3138,6 +3163,17 @@ public sealed partial class TreeReconciler
         bool cur = (_scene.Flags(node) & NodeFlags.HitTestVisible) != 0;
         if (cur == next) return;
         if (next) _scene.Mark(node, NodeFlags.HitTestVisible); else _scene.Unmark(node, NodeFlags.HitTestVisible);
+        NodeBindingWriteCount++;
+    }
+
+    private void FireBoxTabSkip(Bind<bool> fx)
+    {
+        NodeHandle node = fx.Node;
+        NodeBindingFireCount++;
+        if (!_scene.IsLive(node)) return;
+        bool next = fx.Read();
+        if (_scene.GetTabSkip(node) == next) return;
+        _scene.SetTabSkip(node, next);
         NodeBindingWriteCount++;
     }
 
@@ -3591,7 +3627,7 @@ public sealed partial class TreeReconciler
         var content = _scene.CreateNode(se.Content.ElementTypeId);
         _scene.AppendChild(node, content);
         Mount(content, se.Content);
-        _scene.ScrollRef(node).ContentNode = content;
+        if (se.Scrolls) _scene.ScrollRef(node).ContentNode = content;
         se.OnRealized?.Invoke(node);
     }
 
@@ -3599,16 +3635,33 @@ public sealed partial class TreeReconciler
     /// <see cref="FluentGpu.Hooks.ScrollCtx.Nearest"/> to its content (a descendant's <c>UseScroll()</c> resolves the
     /// nearest scroller through it). Re-asserted on every patch so an authored handle taking over re-publishes; the
     /// provider signal is REUSED (a consumer's parked-cache fallback resolves it by reference) and written only when the
-    /// handle identity actually changed. Removed with the node (<c>_providerSig</c> teardown in unmount).</summary>
+    /// handle identity actually changed. Removed with the node (<c>_providerSig</c> teardown in unmount). A viewport that does
+    /// not scroll (<see cref="ScrollEl.Scrolls"/>) hands its content the next one out.</summary>
     private void ProvideScrollCtx(NodeHandle node)
     {
         var handle = _scene.ScrollHandleFor(node);
+        for (var n = _scene.Parent(node); handle is null && !n.IsNull; n = _scene.Parent(n)) handle = _scene.ScrollHandleFor(n);
         int idx = (int)node.Raw.Index;
         if (_providerSig.TryGetValue(idx, out var existing) && ReferenceEquals(existing.Channel, FluentGpu.Hooks.ScrollCtx.Nearest))
         {
             if (!ReferenceEquals(existing.Sig.Peek(), handle)) existing.Sig.Value = handle;
         }
         else _providerSig[idx] = (FluentGpu.Hooks.ScrollCtx.Nearest, new Signal<object?>(handle));
+    }
+
+    /// <summary>A <see cref="ScrollEl"/> that does not scroll now (<see cref="ScrollEl.Scrolls"/>): the plain column its layout row
+    /// describes. The offset it had is kept under its key, for when it scrolls again.</summary>
+    private void StopScrolling(NodeHandle node)
+    {
+        _scene.ClearFlagBits(node, NodeFlags.ClipsToBounds);
+        _scene.ClearEdgeFade(node);
+        if (_scene.HasScroll(node))
+        {
+            SaveScrollPosition?.Invoke(node);
+            _scene.DropScroll(node);
+            MarkLayoutShape(node);
+        }
+        ProvideScrollCtx(node);
     }
 
     /// <summary>Stamp the viewport's <see cref="ScrollState.ScrollKey"/> and tell the host about the identity edge
@@ -6044,6 +6097,7 @@ public sealed partial class TreeReconciler
                 if (b.EdgeFade is { } bef) _scene.SetEdgeFade(node, bef); else _scene.ClearEdgeFade(node);
                 _scene.SetHitTestPassThrough(node, b.HitTestPassThrough ? node : NodeHandle.Null);   // self = yield to behind, except own children
                 _scene.SetHitSlop(node, b.HitSlop);
+                if (!b.TabSkip.IsBound) _scene.SetTabSkip(node, b.TabSkip.Value);
                 _scene.SetBlocksBackgroundScroll(node, b.BlocksBackgroundScroll);
 
                 // Transform origin (used by static + animated scale/rotate; default centre). Set unconditionally so an
@@ -6514,6 +6568,7 @@ public sealed partial class TreeReconciler
                 li.FlexGrow = s.Grow; li.FlexShrink = s.Shrink; li.FlexBasis = s.Basis;
                 li.AlignSelf = s.AlignSelf; li.JustifySelf = s.JustifySelf;
 
+                if (!s.Scrolls) { StopScrolling(node); break; }
                 _scene.Mark(node, NodeFlags.ClipsToBounds);
                 ref ScrollState ss = ref _scene.ScrollRef(node);
                 ss.Orientation = s.Horizontal ? (byte)1 : (byte)0;
