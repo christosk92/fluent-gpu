@@ -779,6 +779,7 @@ Reads `FocusNav.{TabIndex, IsTabStop}` (architecture-spec §4.4 column) + `NodeF
 - **Order: B follows A** (all positive indices first, then default doc-order).
 - **Negative `TabIndex`** = focusable **programmatically only**, **skipped by Tab**.
 - Buckets are computed into `_tabBuckets` arena scratch on each Tab press scoped to the active focus scope, then discarded — zero retained allocation.
+- **A keyboard focus move brings the control into view by its layout place, unless its scroll effects hold it there (`InputDispatcher.HeldInView`, as built 2026-12-30).** A control in a sticky head, or one that travels with the offset, has scrolled away by layout while the reader still sees it; bringing its layout place into view would take the page off its position. A viewport that stands still is judged by what it shows for such a control, a moving one by its destination, as for every other control.
 
 ### 8.2 XYFocus (gamepad / arrow directional nav)
 

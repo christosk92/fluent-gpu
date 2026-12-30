@@ -4330,7 +4330,8 @@ public sealed partial class InputDispatcher
     /// enclosing scroller then brings the inner viewport into view in turn, so a card tabbed to inside a horizontal shelf
     /// on a scrolled page lands on screen on both axes. Reads <see cref="Focused"/> AFTER SetFocus, so a GotFocus handler
     /// that re-moved focus wins. Pointer focus never scrolls: the pressed control is already under the pointer. Uses
-    /// layout-space geometry (SceneScrollExtensions), valid in dispatch. Scalar walk, zero-alloc.</summary>
+    /// layout-space geometry (SceneScrollExtensions), valid in dispatch; a control its scroll effects hold in view stays
+    /// where it is (<see cref="HeldInView"/>). Scalar walk, zero-alloc.</summary>
     private void BringFocusedIntoView()
     {
         if (_focused.IsNull || !_scene.IsLive(_focused)) return;
@@ -4338,9 +4339,25 @@ public sealed partial class InputDispatcher
         for (var vp = _scene.Parent(inner); !vp.IsNull; vp = _scene.Parent(vp))
         {
             if (!_scene.HasScroll(vp)) continue;
-            _scene.BringIntoView(vp, inner);   // NaN align = minimal move, no-op when already fully visible; Glide
+            if (!HeldInView(vp, inner)) _scene.BringIntoView(vp, inner);   // NaN align = minimal move, no-op when already fully visible; Glide
             inner = vp;
         }
+    }
+
+    /// <summary>Do <paramref name="node"/>'s scroll effects (a sticky head, a bar's button that travels with the offset) hold it
+    /// inside <paramref name="viewport"/>? Its layout place has scrolled away then, and bringing THAT into view would take the
+    /// page off its position for a control the reader already sees. Asked only of a viewport that stands still: a moving one
+    /// is judged by where it is going, as every other control is.</summary>
+    private bool HeldInView(NodeHandle viewport, NodeHandle node)
+    {
+        bool travels = false;
+        for (var n = node; !n.IsNull && n != viewport && !travels; n = _scene.Parent(n))
+            travels = _scene.TryGetScrollEffects((int)n.Raw.Index, out _);
+        if (!travels || _scene.ScrollHandleFor(viewport) is not { } handle || Math.Abs(handle.Plan.Dest - handle.OffsetNow) > 0.5) return false;
+        RectF at = _scene.AbsoluteRect(node), view = _scene.AbsoluteRect(viewport);
+        return _scene.ScrollRef(viewport).Orientation == 1
+            ? at.X >= view.X - 0.5f && at.Right <= view.Right + 0.5f
+            : at.Y >= view.Y - 0.5f && at.Bottom <= view.Bottom + 0.5f;
     }
 
     /// <summary>First focusable within <paramref name="root"/>'s subtree (tab order) — for focus-trap entry / menus.</summary>
