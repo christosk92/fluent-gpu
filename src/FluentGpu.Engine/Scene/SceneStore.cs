@@ -550,6 +550,7 @@ public sealed partial class SceneStore : ISceneBackend
         if (_extents.Count != 0) _extents.Remove(idx);
         if (_hitPassThrough.Count != 0) _hitPassThrough.Remove(idx);
         if (_hitSlop.Count != 0) _hitSlop.Remove(idx);
+        if (_tabSkips.Count != 0) _tabSkips.Remove(idx);
         if (_wheelTargets.Count != 0) _wheelTargets.Remove(idx);
         if (_wheelOccludes.Count != 0) _wheelOccludes.Remove(idx);   // only a BoxEl rewrites it: a reused slot must not stay opaque
         // Scroll-linked effect rows are index-keyed: a freed slot must not hand its effects (or its engaged signals) to
@@ -2151,6 +2152,18 @@ public sealed partial class SceneStore : ISceneBackend
         if (_hitSlop.Count == 0) { slop = default; return false; }
         return _hitSlop.TryGet((int)node.Raw.Index, out slop);
     }
+
+    // ── parts Tab passes by (Element.TabSkip): the focus walk prunes the subtree (InputDispatcher.Collect). Sparse. ──
+    private readonly ColdSlab<bool> _tabSkips = new();
+
+    public void SetTabSkip(NodeHandle node, bool value)
+    {
+        if (!IsLive(node)) return;
+        if (value) _tabSkips.GetOrAdd((int)node.Raw.Index) = true;
+        else if (_tabSkips.Count != 0) _tabSkips.Remove((int)node.Raw.Index);
+    }
+
+    public bool GetTabSkip(NodeHandle node) => _tabSkips.Count != 0 && _tabSkips.TryGet((int)node.Raw.Index, out bool v) && v;
 
     // ── background-scroll occlusion (Element.BlocksBackgroundScroll) ──────────────────────────────
     // A covering modal/popup surface's geometric bounds sit over background content it is not an ancestor of; this

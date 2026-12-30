@@ -4499,8 +4499,9 @@ public sealed partial class InputDispatcher
     private void Collect(NodeHandle node, List<NodeHandle> into, NodeHandle disabledAnchor = default)
     {
         if (node.IsNull) return;
-        // A presence collapse clears Visible on the collapsed node only: prune its whole subtree, as the hit-test does.
-        if (_scene.IsCollapsed(node)) return;
+        // A presence collapse clears Visible on the collapsed node only: prune its whole subtree, as the hit-test does; and a
+        // part that is drawn away for now (BoxEl.TabSkip).
+        if (_scene.IsCollapsed(node) || _scene.GetTabSkip(node)) return;
         ref InteractionInfo ii = ref _scene.Interaction(node);
         var gate = node == disabledAnchor ? NodeFlags.Visible : NodeFlags.Visible | NodeFlags.Disabled;
         if (ii.Focusable && (_scene.Flags(node) & gate) == NodeFlags.Visible) into.Add(node);

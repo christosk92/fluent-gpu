@@ -3049,6 +3049,12 @@ public sealed partial class TreeReconciler
             var fx = NewBind<bool>(b, static e => e is BoxEl x ? x.HitTestVisible : default);
             AddBinding(node, fx.Start(node, static f => f.Rec.FireBoxHitTestVisible((Bind<bool>)f)));
         }
+        if (Wire(b.TabSkip.IsBound, p?.TabSkip.IsBound == true))
+        {
+            // As HitTestVisible: the focus walk reads the live scene, so a flip paints nothing.
+            var fx = NewBind<bool>(b, static e => e is BoxEl x ? x.TabSkip : default);
+            AddBinding(node, fx.Start(node, static f => f.Rec.FireBoxTabSkip((Bind<bool>)f)));
+        }
         if (Wire(b.Fill.IsBound, p?.Fill.IsBound == true))
         {
             var fx = NewBind<ColorF>(b, static e => e is BoxEl x ? x.Fill : default);
@@ -3138,6 +3144,17 @@ public sealed partial class TreeReconciler
         bool cur = (_scene.Flags(node) & NodeFlags.HitTestVisible) != 0;
         if (cur == next) return;
         if (next) _scene.Mark(node, NodeFlags.HitTestVisible); else _scene.Unmark(node, NodeFlags.HitTestVisible);
+        NodeBindingWriteCount++;
+    }
+
+    private void FireBoxTabSkip(Bind<bool> fx)
+    {
+        NodeHandle node = fx.Node;
+        NodeBindingFireCount++;
+        if (!_scene.IsLive(node)) return;
+        bool next = fx.Read();
+        if (_scene.GetTabSkip(node) == next) return;
+        _scene.SetTabSkip(node, next);
         NodeBindingWriteCount++;
     }
 
@@ -6061,6 +6078,7 @@ public sealed partial class TreeReconciler
                 if (b.EdgeFade is { } bef) _scene.SetEdgeFade(node, bef); else _scene.ClearEdgeFade(node);
                 _scene.SetHitTestPassThrough(node, b.HitTestPassThrough ? node : NodeHandle.Null);   // self = yield to behind, except own children
                 _scene.SetHitSlop(node, b.HitSlop);
+                if (!b.TabSkip.IsBound) _scene.SetTabSkip(node, b.TabSkip.Value);
                 _scene.SetBlocksBackgroundScroll(node, b.BlocksBackgroundScroll);
 
                 // Transform origin (used by static + animated scale/rotate; default centre). Set unconditionally so an

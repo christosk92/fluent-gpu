@@ -416,6 +416,11 @@ public sealed record BoxEl : Element
     /// focusable even when clickable (the light-dismiss catcher layer — WinUI's dismiss layer is not a tab stop),
     /// true = force focusable.</summary>
     public bool? TabStop { get => (_cInput ?? BoxColdInput.Default).TabStop; init { if (!EqualityComparer<bool?>.Default.Equals((_cInput ?? BoxColdInput.Default).TabStop, value)) CInput.TabStop = value; } }
+    /// <summary>True: Tab and the arrow keys' focus move pass this box and everything in it by, for a part that is drawn away for
+    /// now (a pinned bar before the page has scrolled) and keeps its layout, its state and its nodes. A control in it that has
+    /// the focus keeps it. <see cref="TabStop"/> speaks for one control, this for a whole part. Bindable like
+    /// <see cref="HitTestVisible"/>, its counterpart for the pointer: a flip renders nothing.</summary>
+    public Prop<bool> TabSkip { get => (_cInput ?? BoxColdInput.Default).TabSkip; init { if (!EqualityComparer<Prop<bool>>.Default.Equals((_cInput ?? BoxColdInput.Default).TabSkip, value)) CInput.TabSkip = value; } }
     public int TabIndex { get => (_cGesture ?? BoxColdGesture.Default).TabIndex; init { if (!EqualityComparer<int>.Default.Equals((_cGesture ?? BoxColdGesture.Default).TabIndex, value)) CGesture.TabIndex = value; } }
     /// <summary>WinUI FocusVisualMargin: negative values push the keyboard-focus ring OUTSIDE the bounds. Null = the
     /// WinUI template default (−3 all around); Slider uses −7,0,−7,0.</summary>
