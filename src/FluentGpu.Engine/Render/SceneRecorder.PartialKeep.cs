@@ -181,11 +181,11 @@ internal sealed partial class SceneRecordingContext
         }
         sl.KeepSelf(selfSlot);
         sl.NotePartialKeep();
-        var r = new SpanRecordResult();
+        var r = new SpanRecordResult { Posed = kept.Posed };
         r.Include(kept.SubtreeBounds);
         KeepOrReenterUnit(scene, images, selfSlot, probe, in focus, in textEdit, scrollThumb, scrollTrack, skipRoots, spans, spanFrame,
             spanReuseDisabled, spanStoreEnabled, ref stats, ref r, 0);
-        var stored = r.HasBounds ? kept with { SubtreeBounds = r.SubtreeBounds } : kept;
+        var stored = (r.HasBounds ? kept with { SubtreeBounds = r.SubtreeBounds } : kept) with { Posed = r.Posed };
         spans.Store((int)node.Raw.Index, node.Raw.Gen, spanFrame, spanInputSig, in stored, sl.CurGen(selfSlot), selfSlot);
         stats.SpansReused++;
         result = r;
@@ -442,9 +442,10 @@ internal sealed partial class SceneRecordingContext
             stats.Reloc = parentReloc;
             RestoreSlice(ref stats, in saved);
         }
-        if (!res.HasBounds || !posedCut) return res;
+        if (!posedCut) return res;
         // a posed slice paints at its own pose, bounded by its marker clip (what its cut hands its parent)
-        var painted = new SpanRecordResult();
+        var painted = new SpanRecordResult { Posed = sl.PoseOf(slot) is SliceRecorder.PoseKind.Effect };
+        if (!res.HasBounds) return painted;
         RectF p = SliceRecorder.Offset(res.SubtreeBounds, odx, ody);
         painted.Include(e.SliceClipPart.IsInfinite ? p : p.Intersect(e.SliceClipPart));
         return painted;

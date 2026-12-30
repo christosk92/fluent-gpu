@@ -1584,6 +1584,11 @@ child composites as its own item).
   records inline with its poses baked (it re-records when they move). The host sizes its `SliceTable` for SEGMENTS, not
   composited slices: 256 rows × 64 tile entries × 64 surface slots (`AppHost`; `SliceTable.DefaultSliceCap` = 16 is
   the class default only).
+- **A posed slice moves without a byte (as built 2026-12-30).** Every span says whether its subtree holds a slice that
+  rides a composite pose (`DrawSpan.Posed`: a scroll effect's translation, a transition layer; not a viewport's content,
+  which never leaves its clip). Its stored `SubtreeBounds` are where it painted when it was recorded, not where it paints
+  now, so the off-screen cull never judges such a subtree by them (`SpanTable.TryGetSubtree`): a row laid out below the
+  clip may carry a piece that a scroll effect has brought into view since.
 
 #### 13.1b Tiles
 

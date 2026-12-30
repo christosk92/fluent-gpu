@@ -33,7 +33,8 @@ public readonly record struct DrawSpan(
     bool ClipComplete,
     ulong OriginGen = 0,
     int OriginByteStart = 0,
-    int OriginSortStart = 0);
+    int OriginSortStart = 0,
+    bool Posed = false);
 
 /// <summary>Where the bytes of a walked node's prior span came from, handed down its walk (<see cref="SpanTable.Relocation"/>).
 /// An ancestor's exact copy moves its descendants' bytes but restamps none of their rows (that would re-walk the subtree
@@ -69,6 +70,9 @@ public sealed class SpanTable
     private RectF[] _selfBounds;
     private bool[] _clipComplete;
     private bool[] _culled;
+    // The subtree holds a slice that rides a composite pose (a scroll effect, a transition layer): it moves with no byte
+    // recorded and no dirty bit set, so _subtreeBounds is where it painted when it was recorded, not where it paints now.
+    private bool[] _posed;
     // Where each span's bytes were last RECORDED (an exact copy carries it along): the buffer generation its descendants'
     // rows were stored under, and its offsets there — the lineage SpanReloc maps into the current prior buffer.
     private ulong[] _originGen;
@@ -99,6 +103,7 @@ public sealed class SpanTable
         _selfBounds = new RectF[capacity];
         _clipComplete = new bool[capacity];
         _culled = new bool[capacity];
+        _posed = new bool[capacity];
         _originGen = new ulong[capacity];
         _originByte = new int[capacity];
         _originSort = new int[capacity];
@@ -144,7 +149,8 @@ public sealed class SpanTable
             _clipComplete[nodeIndex],
             _originGen[nodeIndex],
             _originByte[nodeIndex],
-            _originSort[nodeIndex]);
+            _originSort[nodeIndex],
+            _posed[nodeIndex]);
         return true;
     }
 
@@ -203,10 +209,12 @@ public sealed class SpanTable
         return _inputSig[nodeIndex] != inputSig ? (byte)2 : (byte)0;
     }
 
+    /// <summary>The bounds an off-screen subtree may be culled by. None for a subtree that holds a posed slice
+    /// (<see cref="DrawSpan.Posed"/>): a row laid out below the clip may carry a piece a scroll effect has brought into view since.</summary>
     public bool TryGetSubtree(int nodeIndex, uint gen, uint frameId, out Affine2D world, out RectF subtreeBounds)
     {
         if ((uint)nodeIndex >= (uint)_gen.Length || frameId <= 1
-            || _gen[nodeIndex] != gen || _frame[nodeIndex] != frameId - 1)
+            || _gen[nodeIndex] != gen || _frame[nodeIndex] != frameId - 1 || _posed[nodeIndex])
         {
             world = default;
             subtreeBounds = default;
@@ -311,6 +319,7 @@ public sealed class SpanTable
         _opcodeStats[nodeIndex] = span.OpcodeStats;
         _subtreeBounds[nodeIndex] = span.SubtreeBounds;
         _clipComplete[nodeIndex] = span.ClipComplete;
+        _posed[nodeIndex] = span.Posed;
         _culled[nodeIndex] = false;
         // A fresh record is its own origin; an exact copy (or a kept slice) carries the origin it was read with.
         bool fresh = span.OriginGen == 0;
@@ -332,6 +341,7 @@ public sealed class SpanTable
         _sliceSlot[nodeIndex] = sliceSlot;
         _world[nodeIndex] = world;
         _subtreeBounds[nodeIndex] = subtreeBounds;
+        _posed[nodeIndex] = false;   // a posed subtree is never culled (TryGetSubtree)
         _culled[nodeIndex] = true;
         _originGen[nodeIndex] = 0;
     }
@@ -397,6 +407,7 @@ public sealed class SpanTable
         Array.Resize(ref _selfBounds, n);
         Array.Resize(ref _clipComplete, n);
         Array.Resize(ref _culled, n);
+        Array.Resize(ref _posed, n);
         Array.Resize(ref _originGen, n);
         Array.Resize(ref _originByte, n);
         Array.Resize(ref _originSort, n);
