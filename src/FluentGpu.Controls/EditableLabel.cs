@@ -58,10 +58,12 @@ public static class EditableLabel
     public const float BleedX = 8f, BleedY = 4f, CompactTarget = 40f;
     const float PencilGap = 6f, PencilMin = 12f, PencilScale = 0.4f;
 
-    /// <summary>The width a renamable line's label gives up beside its words in a column: the pencil's slot after it at <paramref name="size"/> and the plate's
-    /// bleed both sides (the read plate is measured at the column's width and its bleed is padding inside that, so its words wrap this much narrower than the
-    /// column). A layout that must know where the label wraps before it lays out (<c>FluentGpu.Hooks.TextProbe</c>) measures at the column less this.</summary>
-    public static float WrapInset(float size) => 2f * BleedX + PencilGap + MathF.Max(PencilMin, size * PencilScale);
+    /// <summary>The width a renamable line's label gives up beside its words in a column: the pencil's slot after it at <paramref name="size"/>. The words wrap this
+    /// much narrower than the column (the plate's bleed lies outside it). A layout that must know where the label wraps before it lays out
+    /// (<c>FluentGpu.Hooks.TextProbe</c>) measures at the column less this.</summary>
+    public static float WrapInset(float size) => PencilGap + PencilSize(size);
+
+    static float PencilSize(float size) => MathF.Max(PencilMin, size * PencilScale);
 
     static readonly Signal<string?> s_editing = new(null);
 
@@ -133,15 +135,15 @@ public static class EditableLabel
 
             float lineH = p.Look.LineHeight > 0f ? p.Look.LineHeight : p.Look.Size * 1.34f;
             float bleedY = o.Compact ? MathF.Max(BleedY, (CompactTarget - lineH) / 2f) : BleedY;
-            float glyph = MathF.Max(PencilMin, p.Look.Size * PencilScale);
+            float glyph = PencilSize(p.Look.Size), slot = WrapInset(p.Look.Size);
             _measured ??= r => { if (r.H > 0f) _plateH = r.H; };
-            // The label in a plate that bleeds past it, the pencil after it. Laid out in every state: while the field shows it is invisible and
-            // holds the box.
+            // The label in a plate that bleeds past it, the pencil in its slot after the words. The slot is the label's own padding and the pencil lies over it: the
+            // words are measured at the width they are drawn at, and the plate hugs them at every width (beside the pencil in a row they were measured without it, and
+            // squeezed after). Laid out in every state: while the field shows it is invisible and holds the box.
             var read = new BoxEl
             {
-                Key = "editable-read", Direction = 0, Gap = PencilGap, MinWidth = 0f, Shrink = 1f, Grow = o.Multiline ? 1f : 0f, OnBoundsChanged = _measured,
-                AlignItems = o.Multiline ? FlexAlign.Start : FlexAlign.Center,
-                Margin = new Edges4(-BleedX, -bleedY, -BleedX, -bleedY), Padding = new Edges4(BleedX, bleedY, BleedX, bleedY),
+                Key = "editable-read", ZStack = true, MinWidth = 0f, Shrink = 1f, Grow = o.Multiline ? 1f : 0f, OnBoundsChanged = _measured,
+                Padding = new Edges4(BleedX, bleedY, BleedX, bleedY),
                 Corners = Radii.ControlAll, Fill = ColorF.Transparent, HoverFill = Tok.FillSubtleSecondary, PressedFill = Tok.FillSubtleTertiary,
                 BorderWidth = 1f, BorderColor = ColorF.Transparent, HoverBorderColor = Tok.StrokeControlDefault, BrushTransitionMs = 83f,
                 Role = AutomationRole.Button, Cursor = editing ? null : CursorId.IBeam, Focusable = !editing,
@@ -150,22 +152,24 @@ public static class EditableLabel
                 Children =
                 [
                     // A line hugs its words (the plate follows them); a paragraph keeps its column (its plate spans it).
-                    new BoxEl { MinWidth = 0f, Shrink = 1f, Grow = o.Multiline ? 1f : 0f, Children = [o.Multiline ? run : Hug(run)] },
+                    new BoxEl { MinWidth = 0f, Padding = new Edges4(0f, 0f, slot, 0f), Children = [o.Multiline ? run : Hug(run)] },
                     // The pencil rides the plate's hover (a non-interactive wrapper); its slot is always laid out.
                     new BoxEl
                     {
-                        Key = "editable-pencil", Shrink = 0f, HitTestVisible = false, Height = MathF.Min(lineH, glyph + 6f), AlignItems = FlexAlign.Center,
+                        Key = "editable-pencil", HitTestVisible = false, Height = MathF.Min(lineH, glyph + 6f), AlignItems = FlexAlign.Center,
+                        JustifySelf = FlexAlign.End, AlignSelf = o.Multiline ? FlexAlign.Start : FlexAlign.Center,
                         Opacity = o.Compact ? 0.6f : 0f, HoverOpacity = editing ? 0f : 1f, Transition = MotionTok.ControlFast,
                         Children = [Icon(Icons.Edit, glyph, Tok.TextSecondary)],
                     },
                 ],
             };
             // A line's plate hugs the words (a row that fills the column holds it), so the hover and the pencil follow the text; the field spans the column.
-            Element row = new BoxEl { Key = "editable-row", Direction = 0, MinWidth = 0f, Children = [read] };
+            // The bleed is the row's margin: a stack gives a layer that bleeds out of it the width it bleeds to.
+            Element row = new BoxEl { Key = "editable-row", Direction = 0, MinWidth = 0f, Margin = new Edges4(-BleedX, -bleedY, -BleedX, -bleedY), Children = [read] };
             // The control spans its column (whatever its parent aligns), so the field has the column's width to type in.
             if (!editing) return new BoxEl { Key = "editable", ZStack = true, MinWidth = 0f, AlignSelf = FlexAlign.Stretch, Children = [row] };
             float fieldH = _plateH > 0f ? _plateH : lineH + 2f * bleedY;
-            return new BoxEl { Key = "editable", ZStack = true, MinWidth = 0f, AlignSelf = FlexAlign.Stretch, Children = [row, Field(p, bleedY, fieldH, o.Multiline ? 0f : PencilGap + glyph, hooks, post)] };
+            return new BoxEl { Key = "editable", ZStack = true, MinWidth = 0f, AlignSelf = FlexAlign.Stretch, Children = [row, Field(p, bleedY, fieldH, o.Multiline ? 0f : slot, hooks, post)] };
         }
 
         /// <summary>EditableText in the plate's rectangle, the label's font, its text at the label's x; focused with everything selected.</summary>
