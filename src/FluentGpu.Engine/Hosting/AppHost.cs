@@ -7372,12 +7372,14 @@ public sealed partial class AppHost : IDisposable
             _reconciler.SettleEntranceCascades();               // 7 a cascade unit whose entrance settled stops compositing
             _reconciler.SettlePersistWaiters();                 // 7 E7: a Flow.Persist slot still waiting for a live owner has a duplicate key
             _inputHooks.RunAfterAnimations();                  // 7.1 tree lifecycle finalizers (overlays) before record/present
+            int boundsAtTick = _layout.BoundsDeliveries;
             RunReflowLayout(layoutSize);                       // 7 boundary-scoped re-solve for SizeMode.Reflow (smooth reflow)
             RunIncrementalLayout();                            // 7 scoped subtree relayout for SizeMode.Relayout (after every re-solve: its own box only)
             // 7.05 presented flow (SizeMode.FlowReveal): fold the ticked reveal rows into the flow columns, re-clamp every
             // scroll extent against the PRESENTED content, and realize the rows a reveal pulls into view (seed frames only).
             RunFlowPass(layoutSize);
             _layout.DeferOffsetClamp = false;
+            if (_layout.BoundsDeliveries != boundsAtTick) reconciled |= RenderLayoutFollowers(layoutSize);   // 7.055 what plans from the places those moved
             DrainAfterLayout();                                // 7.06 rects moved by the late scoped relayouts above publish this frame too
             DrainAfterFrameLayout();                           // 7.06 motion seeded against the layout this frame presents
             // 7.15 follow-rect (F169): a node that must cover ANOTHER node's rect this frame (the docked video overlay over its
@@ -9186,6 +9188,19 @@ public sealed partial class AppHost : IDisposable
             DrainLayoutEffects();                      // the rows this pass mounted queued theirs after the 6.5 drain: run them before they paint
             if (_layout.BoundsDeliveries == delivered || !_runtime.HasPending) break;
         }
+    }
+
+    /// <summary>After a phase-7 layout (an eased size, a relayout row) delivered measured sizes: the components that plan from where their parts are laid out
+    /// (<see cref="Hooks.Component.FollowsLayout"/>) render again, so the frame draws the plan of the layout it shows. Everything else that read one renders with the
+    /// next frame's flush. No further frame's work: the render is the one that flush would have run. True when one rendered.</summary>
+    private bool RenderLayoutFollowers(Size2 layoutSize)
+    {
+        if (!_reconciler.RenderLayoutFollowers()) return false;
+        _reconciler.ConsumeReconciled();
+        _invalidator.RunDirty(layoutSize);
+        _scene.ClearLayoutDirty();
+        DrainLayoutEffects();
+        return true;
     }
 
     private bool SeedReflowsFirst(Size2 layoutSize, bool reduced, float posEps, float sizeEps)

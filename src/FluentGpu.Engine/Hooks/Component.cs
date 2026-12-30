@@ -15,6 +15,12 @@ public abstract class Component
 
     public abstract Element Render();
 
+    /// <summary>True: this component plans from where layout put its own parts (it writes a signal from their <c>OnBoundsChanged</c> and reads it in
+    /// <see cref="Render"/>). A size that eases through layout (<c>SizeMode.Reflow</c>: a docking panel, a header's height across a tier) moves them after the
+    /// frame's renders, so what a component planned from them is one frame behind it for as long as it eases. This one renders again in the same frame, after
+    /// that step. Only what the plan needs: such a render is past the capture of the frame's layout transitions, so a part it re-arranges does not glide.</summary>
+    protected internal virtual bool FollowsLayout => false;
+
     // NOTE: cell-backed hooks thread [CallerFilePath]/[CallerLineNumber] so the KEYED substrate resolves each cell to
     // the USER's call site (not this forwarder's location). Non-cell hooks (UseContext/UsePost/L/Lf/…) need no key.
     protected (T Value, Action<T> Set) UseState<T>(T initial, [CallerFilePath] string? __hf = null, [CallerLineNumber] int __hl = 0) => Context.UseState(initial, __hf, __hl);

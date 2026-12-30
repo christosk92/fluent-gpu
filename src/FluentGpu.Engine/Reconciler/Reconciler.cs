@@ -1472,7 +1472,26 @@ public sealed partial class TreeReconciler
         if (IsPersistSlot(ce)) MountPersistSlot(node, entry, ((PersistProps)ce.Props!).Key);
         FluentGpu.Hosting.MountProf.Exit();
         comp.Context.ArrivedWhole = _arrivingWhole > 0;   // mounted with an arriving page: its first render's UseTransition lands (ArriveWhole)
+        if (comp.FollowsLayout) _layoutFollowers.Add(entry);
         entry.RunNow();                                   // first render + child mount (deferred if mounted parked)
+    }
+
+    /// <summary>The mounted components that render again when a phase-7 layout moves what they measured (<see cref="Component.FollowsLayout"/>).</summary>
+    private readonly List<CompEntry> _layoutFollowers = new();
+
+    /// <summary>Render the layout followers whose measured parts moved since the frame's flush. One below a component that waits to render too waits with it
+    /// (ancestors first, as in a flush). True when one rendered: the caller lays out what it changed.</summary>
+    internal bool RenderLayoutFollowers()
+    {
+        bool ran = false;
+        for (int i = 0; i < _layoutFollowers.Count; i++)
+        {
+            var entry = _layoutFollowers[i];
+            if (!Runtime.Rows.IsPendingRun(entry.Row) || AncestorRenderPending(entry.Node)) continue;
+            Runtime.Rows.RunIfNecessary(entry.Row);
+            ran = true;
+        }
+        return ran;
     }
 
     private void RunComponent(NodeHandle node, CompEntry entry)

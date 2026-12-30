@@ -21,7 +21,8 @@ re-record cheap world transforms — no relayout, no re-diff. That's the "compos
 7  animation       AnimEngine.Tick: write transform/opacity/presented-size; FLIP projections (PARENT-RELATIVE: an
                    ancestor reflow moves Animate-nodes rigidly, a sibling reflow's shove is snapped not FLIPped,
                    only LOCAL moves project); SizeMode.Reflow writes the interpolated LAYOUT size + re-solves its
-                   boundary scope, so siblings reflow smoothly; smooth scroll
+                   boundary scope, so siblings reflow smoothly; smooth scroll. A component with FollowsLayout => true
+                   whose parts such a re-solve moved renders again here, so what it plans from them is not a frame late
 8  record          SceneRecorder walks scene → DrawList (clips, world transforms, glyphs, images)
 10 submit          DrawList → GPU command list
 11 present         swapchain commit
