@@ -1223,6 +1223,13 @@ public sealed record ScrollEl : Element
     /// size to their rows and tall lists scroll after MaxHeight.
     /// </summary>
     public bool ContentSized { get; init; }
+    /// <summary>False = nothing scrolls here: the element is a plain column around its content, on the same nodes. For content
+    /// that scrolls by itself in one arrangement of a page (a side rail) and rides the page's own scroller in another (a head
+    /// over the list): turning it off and on keeps the subtree, its state and its running motion, where two different elements
+    /// would build it again. While it is off the viewport clips nothing, takes no wheel, touch or key, draws no scrollbar, and
+    /// the scroll effects (and <c>UseScroll</c>) in its content follow the next scroller out; its offset is kept under
+    /// <see cref="ScrollKey"/> meanwhile. Default true.</summary>
+    public bool Scrolls { get; init; } = true;
     /// <summary>Horizontal viewports only: measure the content AGAINST this viewport's available width (not an infinite
     /// one) and size the viewport to the content up to that width — the CSS <c>overflow-x: auto</c> wrapper. Wrapping
     /// content wraps to fit; only content that cannot go narrower (a grid at its min-content floor) pans. The Markdown

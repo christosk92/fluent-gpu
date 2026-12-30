@@ -1216,7 +1216,7 @@ public sealed partial class TreeReconciler
                 Mount(content, nse.Content);
                 MarkLayoutShape(node);
             }
-            _scene.ScrollRef(node).ContentNode = content;
+            if (nse.Scrolls) _scene.ScrollRef(node).ContentNode = content;
             return;
         }
 
@@ -3591,7 +3591,7 @@ public sealed partial class TreeReconciler
         var content = _scene.CreateNode(se.Content.ElementTypeId);
         _scene.AppendChild(node, content);
         Mount(content, se.Content);
-        _scene.ScrollRef(node).ContentNode = content;
+        if (se.Scrolls) _scene.ScrollRef(node).ContentNode = content;
         se.OnRealized?.Invoke(node);
     }
 
@@ -3599,16 +3599,33 @@ public sealed partial class TreeReconciler
     /// <see cref="FluentGpu.Hooks.ScrollCtx.Nearest"/> to its content (a descendant's <c>UseScroll()</c> resolves the
     /// nearest scroller through it). Re-asserted on every patch so an authored handle taking over re-publishes; the
     /// provider signal is REUSED (a consumer's parked-cache fallback resolves it by reference) and written only when the
-    /// handle identity actually changed. Removed with the node (<c>_providerSig</c> teardown in unmount).</summary>
+    /// handle identity actually changed. Removed with the node (<c>_providerSig</c> teardown in unmount). A viewport that does
+    /// not scroll (<see cref="ScrollEl.Scrolls"/>) hands its content the next one out.</summary>
     private void ProvideScrollCtx(NodeHandle node)
     {
         var handle = _scene.ScrollHandleFor(node);
+        for (var n = _scene.Parent(node); handle is null && !n.IsNull; n = _scene.Parent(n)) handle = _scene.ScrollHandleFor(n);
         int idx = (int)node.Raw.Index;
         if (_providerSig.TryGetValue(idx, out var existing) && ReferenceEquals(existing.Channel, FluentGpu.Hooks.ScrollCtx.Nearest))
         {
             if (!ReferenceEquals(existing.Sig.Peek(), handle)) existing.Sig.Value = handle;
         }
         else _providerSig[idx] = (FluentGpu.Hooks.ScrollCtx.Nearest, new Signal<object?>(handle));
+    }
+
+    /// <summary>A <see cref="ScrollEl"/> that does not scroll now (<see cref="ScrollEl.Scrolls"/>): the plain column its layout row
+    /// describes. The offset it had is kept under its key, for when it scrolls again.</summary>
+    private void StopScrolling(NodeHandle node)
+    {
+        _scene.ClearFlagBits(node, NodeFlags.ClipsToBounds);
+        _scene.ClearEdgeFade(node);
+        if (_scene.HasScroll(node))
+        {
+            SaveScrollPosition?.Invoke(node);
+            _scene.DropScroll(node);
+            MarkLayoutShape(node);
+        }
+        ProvideScrollCtx(node);
     }
 
     /// <summary>Stamp the viewport's <see cref="ScrollState.ScrollKey"/> and tell the host about the identity edge
@@ -6514,6 +6531,7 @@ public sealed partial class TreeReconciler
                 li.FlexGrow = s.Grow; li.FlexShrink = s.Shrink; li.FlexBasis = s.Basis;
                 li.AlignSelf = s.AlignSelf; li.JustifySelf = s.JustifySelf;
 
+                if (!s.Scrolls) { StopScrolling(node); break; }
                 _scene.Mark(node, NodeFlags.ClipsToBounds);
                 ref ScrollState ss = ref _scene.ScrollRef(node);
                 ss.Orientation = s.Horizontal ? (byte)1 : (byte)0;

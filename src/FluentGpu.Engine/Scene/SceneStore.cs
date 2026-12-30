@@ -542,18 +542,7 @@ public sealed partial class SceneStore : ISceneBackend
         _dragCanceled[idx] = null;
         ClearDynamicText(idx);
         NodeFlags flags = _flags[idx];
-        if ((flags & NodeFlags.Scrollable) != 0)
-        {
-            if (_scroll.TryGet(idx, out var scroll) && scroll.BandMask != 0)
-                for (int i = _revealBandViewports.Count - 1; i >= 0; i--)
-                    if ((int)_revealBandViewports[i].Raw.Index == idx) _revealBandViewports.RemoveAt(i);
-            // Tell the host first (it unbinds the viewport's ScrollHandle while the row still exists), then drop the
-            // index-keyed side-tables: this node's ScrollState row, its chrome row and its authored handle.
-            OnScrollNodeRemoved?.Invoke(idx);
-            ScrollChrome.Clear(idx);
-            _scroll.Remove(idx);
-            _authoredHandles.Remove(idx);
-        }
+        if ((flags & NodeFlags.Scrollable) != 0) RemoveScrollRow(idx);
         _grids.Remove(idx);
         _stackFallbacks.Remove(idx);
         // A viewport's measured row extents are keyed by its index like every side-table here: the next node to reuse the
@@ -1921,6 +1910,35 @@ public sealed partial class SceneStore : ISceneBackend
         return ref s;
     }
     public bool HasScroll(NodeHandle h) => _scroll.Contains((int)h.Raw.Index);
+
+    /// <summary>The node stops being a viewport and stays, with its subtree (<c>ScrollEl.Scrolls</c> turned off): its scroll
+    /// row, chrome and handle go as they do with a freed node, and its content stands where the layout puts it.</summary>
+    public void DropScroll(NodeHandle h)
+    {
+        int idx = (int)h.Raw.Index;
+        if (!_scroll.TryGet(idx, out ScrollState row)) return;
+        RemoveScrollRow(idx);
+        _flags[idx] &= ~NodeFlags.Scrollable;
+        NoteCaptureChanged(idx);
+        MarkRecordDirty(idx);
+        if (row.ContentNode.IsNull || !IsLive(row.ContentNode)) return;
+        Paint(row.ContentNode).LocalTransform = Affine2D.Identity;   // the scroll translate it had
+        Mark(row.ContentNode, NodeFlags.TransformDirty | NodeFlags.PaintDirty);
+    }
+
+    /// <summary>A viewport's index-keyed rows, dropped with its node or by <see cref="DropScroll"/>.</summary>
+    private void RemoveScrollRow(int idx)
+    {
+        if (_scroll.TryGet(idx, out var scroll) && scroll.BandMask != 0)
+            for (int i = _revealBandViewports.Count - 1; i >= 0; i--)
+                if ((int)_revealBandViewports[i].Raw.Index == idx) _revealBandViewports.RemoveAt(i);
+        // Tell the host first (it unbinds the viewport's ScrollHandle while the row still exists), then drop the
+        // index-keyed side-tables: this node's ScrollState row, its chrome row and its authored handle.
+        OnScrollNodeRemoved?.Invoke(idx);
+        ScrollChrome.Clear(idx);
+        _scroll.Remove(idx);
+        _authoredHandles.Remove(idx);
+    }
 
     /// <summary>READ-ONLY view of an existing viewport's scroll row, without the write-intent ledger mark
     /// <see cref="ScrollRef"/> makes (every write must still go through <see cref="ScrollRef"/>). For callers that read the

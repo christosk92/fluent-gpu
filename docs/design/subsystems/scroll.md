@@ -485,6 +485,13 @@ extent, in the same frame the viewport first lays out:
 - Gates: `Engine.Tests/ScrollFirstLayoutTests` (state after exactly one frame: plain, 2,000-row list, clamp, unknown key,
   KeepAlive) and the VerticalSlice `scroll-first-layout` suite (the same plus zero hot-phase allocation after a restore).
 
+**A viewport that does not scroll (`ScrollEl.Scrolls = false`, as built 2026-12-30).** The element is then a plain column
+around its content, on the same nodes: for a part that scrolls by itself in one arrangement of a page (a side rail) and
+rides the page's own scroller in another (a head over the list). Turning it off and on keeps the subtree, its state and its
+running motion. While it is off there is no `ScrollState` row (`SceneStore.DropScroll`), so the viewport clips nothing, takes
+no wheel, touch or key and draws no scrollbar; `ScrollCtx.Nearest` hands its content the next scroller out, and the scroll
+effects in it follow that one. The offset is saved under `ScrollKey` and restored when it scrolls again.
+
 **Observation.** `ScrollCtx.Nearest` (`Hooks/ScrollHooks.cs`) is provided by every `ScrollEl`/`VirtualListEl` to its
 content. `Component.UseScroll(handle?)` → `ScrollObservation(Offset, Motion, AtStart, AtEnd, Extent, Viewport)` for the
 nearest scroller (or `ScrollObservation.None`); `UseScrollProgress(in0, in1, handle?)` → a memoized
