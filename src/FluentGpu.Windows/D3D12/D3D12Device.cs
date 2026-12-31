@@ -250,7 +250,6 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     private RECT _lastScissor;
     private RECT _desiredScissor;
     private bool _scissorValid;
-    private bool _desiredScissorValid;
     private int _targetOriginX, _targetOriginY;
     private int _targetWidth, _targetHeight;
     private int _framePipeBinds, _framePipeBindsSkipped;      // PSO/shared-state binds vs runs that reused bound state
@@ -2896,19 +2895,11 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     private bool HasPendingSegment()
         => _runs.Count != 0 || _glyphInsts.Count != 0 || _gradGlyphInsts.Count != 0;
 
-    private void ResetDesiredScissor()
-    {
-        _desiredScissor = CurrentScissorRect();
-        _desiredScissorValid = true;
-        SetScissorRect(_desiredScissor);
-    }
-
     private void EnsureDesiredScissor(in RECT next, float lw, float lh)
     {
-        if (_desiredScissorValid && SameRect(in _desiredScissor, in next)) return;
+        if (SameRect(in _desiredScissor, in next)) return;
         if (HasPendingSegment()) FlushSegment(lw, lh);
         _desiredScissor = next;
-        _desiredScissorValid = true;
     }
 
     private void PushScissor(in ClipCmd clip)
@@ -3305,11 +3296,6 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
             && r <= clip.X + clip.W - inset && b <= clip.Y + clip.H - inset;
     }
 
-    private void ApplyCurrentScissor()
-    {
-        ResetDesiredScissor();
-    }
-
     // Bookkeep a pipeline Record outcome: `recorded` = the run actually recorded (its state is now bound);
     // `rb` = it was asked to fully rebind (a false rb that recorded reused the cross-segment bound state).
     private void NotePipeBind(bool recorded, bool rb, BoundPipe pipe)
@@ -3616,8 +3602,7 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
     {
         if (!HasPendingSegment()) return;
         _frameSegments++;
-        if (_desiredScissorValid) SetScissorRect(_desiredScissor);
-        else ResetDesiredScissor();
+        SetScissorRect(_desiredScissor);
         if (_glyphs!.NeedsUpload)
         {
             // A glyph packed after the frame-start band (never expected — every decoded stream was prepared first):
@@ -3655,7 +3640,6 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         _roundedClipStack.Clear();
         SetReplayTarget(0, 0, (int)_w, (int)_h);
         _cullActive = true;
-        ResetDesiredScissor();
         int baseGroups = _inlineGroups.Count;
         _directReplay = true;
         try
@@ -3674,7 +3658,6 @@ public sealed unsafe partial class D3D12Device : IGpuDevice
         _roundedClipStack.Clear();
         _cullActive = false;
         _desiredScissor = FullScissorRect();
-        _desiredScissorValid = true;
         SetFullScissor();
     }
 
