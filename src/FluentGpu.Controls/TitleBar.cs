@@ -660,7 +660,7 @@ public sealed class TitleBar : Component
     TitleBarCenterAlign _shellAlign;
     readonly Signal<float> _tabsLane = new(float.PositiveInfinity);
     TabStripHost? _stripHost;
-    NodeHandle _topRow, _toolbarRow, _tabsBand, _leftCluster, _rightCluster;
+    NodeHandle _topRow, _toolbarRow, _tabsBand, _leftCluster, _rightCluster, _captionReserve;
     readonly Dictionary<string, KeyedSlot> _keyed = new(StringComparer.Ordinal);
     readonly List<KeyedSlot> _leadSlots = new(), _trailSlots = new();
     TitleBarRegion[] _shellRegions = new TitleBarRegion[16];
@@ -820,7 +820,7 @@ public sealed class TitleBar : Component
                 into.Add(Caption(PartCaptionClose, Icons.ChromeClose, () => hooks.WindowClose?.Invoke(),
                                  CaptionButton.Close, active, height, h => _close = h));
             }
-            else into.Add(new BoxEl { Width = 140f, Shrink = 0f });   // a standard OS frame owns the captions
+            else into.Add(new BoxEl { Width = 140f, Shrink = 0f, OnRealized = h => _captionReserve = h });   // a standard OS frame owns the captions
         }
         // One row: the captions end the toolbar, outside the gapped trailing cluster (they abut, flush right).
         Element[] captionGroup = [];
@@ -970,8 +970,17 @@ public sealed class TitleBar : Component
             if (_shellAlign == TitleBarCenterAlign.Window && LiveNode(_leftCluster) && LiveNode(_rightCluster))
             {
                 RectF row = rectOf(_toolbarRow);
-                // Each side's weight runs from the row edge to the far edge of its cluster (captions included).
-                float heavier = MathF.Max(rectOf(_leftCluster).Right - row.X, row.Right - rectOf(_rightCluster).X);
+                // Each side's weight is its content's own width (captions included), never the room it was given: a side squeezed
+                // below its content starts at its share and runs past the row, so measured from the row's edge it always seemed to fit
+                // and the centre never gave way.
+                RectF right = rectOf(_rightCluster);
+                float rightEnd = right.Right;
+                if (_shellRows == 1)
+                {
+                    NodeHandle last = ShowCaptionButtons ? _close : _captionReserve;
+                    if (LiveNode(last)) rightEnd = rectOf(last).Right;
+                }
+                float heavier = MathF.Max(rectOf(_leftCluster).Right - row.X, rightEnd - right.X);
                 w = MathF.Max(0f, row.W - 2f * heavier);
             }
             else w = rectOf(_centerCol).W;
