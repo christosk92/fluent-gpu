@@ -313,6 +313,9 @@ effective texel sigma `= sigmaPhys / down ≤ 4`, then a separable Gaussian rebu
 per `(sigma,down)` bucket from `AcrylicBackdropMath.BuildKernel` (headless-gated, VerticalSlice `64n`/`64n2`/`64n3`;
 supersedes the earlier fixed `down = round(sigmaPhys/7.5)` / σ-7.5 kernel). `AcrylicBackdropMath` remains the owner of
 the separable-path down-factor + kernel + pad + the shared region/stamp/bucket contract.
+σ has **no floor**: below a pixel the kernel still spreads by exactly σ (sampling a Gaussian at whole texels loses part of
+it, which `BuildKernel` gives back), so a blur that animates to 0 turns sharp step by step. (A floor of 1 px, shared with the
+acrylic until 2026-12-31, held a `SoftReveal` soft for the second half of its entrance and let it snap in the last frame.)
 
 ```csharp
 // FluentGpu.Render — authored as a FrameGraph step; recorded behind a PushLayerCmd.Effect chain.
