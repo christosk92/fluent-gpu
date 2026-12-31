@@ -165,7 +165,10 @@ public sealed unsafe partial class D3D12Device
         _cmdList->RSSetViewports(1, &vp);
         RecCoalesced(RecordedOp.Viewport, (uint)w, (uint)h);
         _scissorValid = false;
-        _desiredScissorValid = false;
+        // The scissor of the ops decoded next, on this target: settled here, where nothing is pending and the clip stack is
+        // theirs. Not at their flush: a clip op changes the stack first and flushes after, so what is drawn between a closing
+        // inline layer and the next clip would be cut to that next clip.
+        _desiredScissor = CurrentScissorRect();
         float s = _frameScale <= 0f ? 1f : _frameScale;
         // The target in the replay's DIP space, padded by the scissor's round-out slack.
         _cullRect = new RectF(-tlx / s - CullSafetyDip, -tly / s - CullSafetyDip, w / s + 2f * CullSafetyDip, h / s + 2f * CullSafetyDip);
@@ -205,7 +208,6 @@ public sealed unsafe partial class D3D12Device
         _roundedClipStack.Clear();
         SetReplayTarget(tlx, tly, w, h);
         _cullActive = true;
-        ResetDesiredScissor();
 
         int baseGroups = _inlineGroups.Count;
         _blendAdditive = _blendBase;   // every replay starts at its floor; the prefix re-opens an additive bracket the cut fell inside
