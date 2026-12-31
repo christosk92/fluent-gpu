@@ -391,7 +391,13 @@ public sealed partial class ConnectedAnimation
         for (int i = _nav.Count - 1; i >= 0; i--)
         {
             NavFlight f = _nav[i];
-            if (f.Phase is ConnectedNavPhase.Abandoned or ConnectedNavPhase.HandingOff) continue;
+            if (f.Phase == ConnectedNavPhase.Abandoned) continue;
+            if (f.Phase == ConnectedNavPhase.HandingOff)
+            {
+                FollowDest(f);
+                KeepToPage(f, ref clip, ref anyClip);
+                continue;
+            }
             if (ReducedMotion || !_scene.IsLive(f.Image)) { AbandonNav(f, fade: false); continue; }
             if (f.Phase == ConnectedNavPhase.Pending)
             {
@@ -431,14 +437,18 @@ public sealed partial class ConnectedAnimation
             // Re-applied every frame: a re-render of either end (a bound Visible, a hover) must never show it under the flyer.
             if (_scene.IsLive(f.SourceSlot)) f.SourceHid |= Hide(f.SourceSlot);
             if (_scene.IsLive(f.DestSlot)) f.DestHid |= Hide(f.DestSlot);
-            if (!f.ClipNode.IsNull && _scene.IsLive(f.ClipNode))
-            {
-                RectF c = _scene.AbsoluteRect(f.ClipNode);
-                clip = anyClip ? UnionRect(clip, c) : c;
-                anyClip = true;
-            }
+            KeepToPage(f, ref clip, ref anyClip);
         }
         if (anyClip) _scene.OverlayClip = _flights.Count > 0 && !_scene.OverlayClip.IsInfinite ? UnionRect(_scene.OverlayClip, clip) : clip;
+    }
+
+    // The page box of a flight joins the band's clip.
+    private void KeepToPage(NavFlight f, ref RectF clip, ref bool any)
+    {
+        if (f.ClipNode.IsNull || !_scene.IsLive(f.ClipNode)) return;
+        RectF c = _scene.AbsoluteRect(f.ClipNode);
+        clip = any ? UnionRect(clip, c) : c;
+        any = true;
     }
 
     // The dest found (or found again after a turn): aim the springs at its rest rect, hide its slot, clip the band to the page.
@@ -841,10 +851,39 @@ public sealed partial class ConnectedAnimation
         Reveal(f);
         FreeOverlayNode(f.Shadow);
         f.Shadow = NodeHandle.Null;
-        FadeLayer(f.Image, ms);
-        FadeLayer(f.Image2, ms);
+        FadePictures(f, ms);
         f.Phase = ConnectedNavPhase.HandingOff;
         f.AbandonEndMs = _anim.ClockNowMs + ms;
+    }
+
+    // A flyer that fades over its dest stays on it: a page scrolled in those milliseconds takes it along (its rows are done, so the
+    // translation is this alone).
+    private void FollowDest(NavFlight f)
+    {
+        if (!_scene.IsLive(f.Dest) || !OnLiveTree(f.Dest)) return;
+        RectF at = _scene.AbsoluteRect(f.Dest);
+        FollowTo(f.Image, in at);
+        FollowTo(f.Image2, in at);
+    }
+
+    private void FollowTo(NodeHandle layer, in RectF at)
+    {
+        if (!_scene.IsLive(layer) || GeometryLive(layer)) return;
+        RectF b = _scene.Bounds(layer);
+        ref NodePaint p = ref _scene.Paint(layer);
+        float dx = at.X - b.X, dy = at.Y - b.Y;
+        if (p.LocalTransform.Dx == dx && p.LocalTransform.Dy == dy) return;
+        p.LocalTransform = Affine2D.Translation(dx, dy);
+        _scene.Mark(layer, NodeFlags.TransformDirty | NodeFlags.PaintDirty);
+    }
+
+    // A second layer whose image is all the way in covers the first, which goes at once: left to fade under it, the source's framing
+    // of the picture would show through the dest's. (A mirror may be see-through: both fade.)
+    private void FadePictures(NavFlight f, float ms)
+    {
+        if (f.ImageId2 != 0 && _scene.IsLive(f.Image2) && _scene.Paint(f.Image2).Opacity >= CutOpacity) Hide(f.Image);
+        else FadeLayer(f.Image, ms);
+        FadeLayer(f.Image2, ms);
     }
 
     private void FadeLayer(NodeHandle node, float ms)
@@ -860,8 +899,7 @@ public sealed partial class ConnectedAnimation
     {
         Reveal(f);
         if (f.Phase == ConnectedNavPhase.HandingOff || !fade || !f.Presented || !_scene.IsLive(f.Image) || f.Spec.AbandonFadeMs <= 0f) { FreeNav(f); return; }
-        FadeLayer(f.Image, f.Spec.AbandonFadeMs);
-        FadeLayer(f.Image2, f.Spec.AbandonFadeMs);
+        FadePictures(f, f.Spec.AbandonFadeMs);
         FadeLayer(f.Shadow, f.Spec.AbandonFadeMs);
         f.Phase = ConnectedNavPhase.Abandoned;
         f.AbandonEndMs = _anim.ClockNowMs + f.Spec.AbandonFadeMs;
