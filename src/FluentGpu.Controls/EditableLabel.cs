@@ -39,6 +39,8 @@ public sealed record EditableOptions
     public bool Multiline { get; init; }
     /// <summary>The touch band: a 40 DIP target, the pencil at rest.</summary>
     public bool Compact { get; init; }
+    /// <summary>How strongly the pencil shows at rest in the touch band: more on a label that stands on a picture or a colour.</summary>
+    public float PencilAtRest { get; init; } = 0.6f;
     /// <summary>The label alone: no plate, no pencil, no I-beam.</summary>
     public bool IsReadOnly { get; init; }
     /// <summary>Driven by the caller: whether it is editing now (null: the control drives itself).</summary>
@@ -158,7 +160,7 @@ public static class EditableLabel
                     {
                         Key = "editable-pencil", HitTestVisible = false, Height = MathF.Min(lineH, glyph + 6f), AlignItems = FlexAlign.Center,
                         JustifySelf = FlexAlign.End, AlignSelf = o.Multiline ? FlexAlign.Start : FlexAlign.Center,
-                        Opacity = o.Compact ? 0.6f : 0f, HoverOpacity = editing ? 0f : 1f, Transition = MotionTok.ControlFast,
+                        Opacity = o.Compact ? o.PencilAtRest : 0f, HoverOpacity = editing ? 0f : 1f, Transition = MotionTok.ControlFast,
                         Children = [Icon(Icons.Edit, glyph, Tok.TextSecondary)],
                     },
                 ],
