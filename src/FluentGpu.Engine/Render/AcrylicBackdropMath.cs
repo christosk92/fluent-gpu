@@ -41,9 +41,11 @@ public static class AcrylicBackdropMath
     /// old fixed 12 — the ≤4 texel sigma needs a narrower kernel, so each pass is also cheaper).</summary>
     public const int MaxTapCount = 1 + (MaxKernelRadius + 1) / 2;
 
-    /// <summary>The physical blur sigma the schedule reproduces for a WinUI BlurAmount (DIP) at a DPI scale — clamped
-    /// to ≥1 px and scale to ≥0.25 (the same guards <see cref="DownsampleFactor"/> uses).</summary>
-    public static float PhysicalSigma(float blurSigmaDip, float scale) => MathF.Max(1f, blurSigmaDip * MathF.Max(0.25f, scale));
+    /// <summary>The physical blur sigma the schedule reproduces for a WinUI BlurAmount (DIP) at a DPI scale (clamped to
+    /// ≥0.25). No floor under it: a self-blur that animates to 0 passes through every sigma below a pixel, and one held at
+    /// 1 px stays soft until its last frame and then turns sharp at once. The acrylic chain has its own smallest step, above
+    /// a pixel (<see cref="AcrylicKawaseMath.OffsetMin"/>).</summary>
+    public static float PhysicalSigma(float blurSigmaDip, float scale) => blurSigmaDip * MathF.Max(0.25f, scale);
 
     /// <summary>
     /// Snapshot downsample divisor for a requested blur sigma (in DIPs — WinUI BlurAmount semantics) at a DPI scale:
@@ -92,6 +94,16 @@ public static class AcrylicBackdropMath
             sum += i == 0 ? w[i] : 2.0 * w[i];
         }
         for (int i = 0; i <= radius; i++) w[i] /= sum;
+        // Sampled at whole texels, a gaussian below one texel spreads less than its σ (0.09 for a σ of 0.3) and not at all
+        // near 0, where both weights of a pair are 0 and the fold below would divide by them. The missing variance goes from
+        // the center to its two neighbours: the spread is then exactly σ, down to nothing.
+        if (texelSigma < 1f)
+        {
+            double missing = (double)texelSigma * texelSigma;
+            for (int i = 1; i <= radius; i++) missing -= 2.0 * i * i * w[i];
+            w[0] -= missing;
+            w[1] += 0.5 * missing;
+        }
 
         // Fold texel pairs (1,2),(3,4),… into single bilinear taps; a trailing ODD texel (b > radius) folds alone.
         offsets[0] = 0f;
