@@ -310,6 +310,10 @@ The production-pacing policy remains owned by [threading-render-seam.md §11.1](
   without `SetBoundsPx`'s implicit "this may also be a resize" shape. Win32: `SetWindowPos(hwnd, NULL, round(x),
   round(y), 0, 0, SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)` — `MathF.Round`, not a truncating cast (a restore→persist
   round-trip through a truncating cast drifts a pixel per cycle); `SetBoundsPx` was fixed to the same rounding.
+  Onto a screen of another scale Windows rescales a window on the way (`WM_DPICHANGED`): right for a user's drag, wrong for a
+  rect that was asked for, so `SetBoundsPx` applies its rect again and ends at it on any screen. A detached window without a
+  restored rect is laid over its screen's work area first and then sized in its own `Scale`; the main window's belongs to another screen and
+  carries the app zoom. Its minimum is `WindowDesc.MinClientSizeDip`, resolved like the maximum at the live DPI.
   Headless (`HeadlessWindow`) records `LastMoveToPx`/`MoveToCount` and does not touch `ClientSizePx`. The detached-
   window owner seam mirrors it: `IDetachedVideoWindow.MoveTo(Point2)` defaults to `SetBounds` with the window's
   CURRENT size (`BoundsPx`) for a backend with no standalone move primitive; `AppHost.DetachedWindowHandle.MoveTo`

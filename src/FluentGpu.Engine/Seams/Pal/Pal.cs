@@ -893,7 +893,8 @@ public interface IPlatformWindow : IDisposable
     void SetSystemTransitions(bool enabled) { }
 
     /// <summary>Programmatically move/resize the window in physical virtual-screen px (restore saved geometry, fit to
-    /// content). Win32 <c>SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)</c>. The rect is the OUTER window rect. A visible
+    /// content). Win32 <c>SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)</c>. The rect is the OUTER window rect, also on a screen of
+    /// another scale than the one the window comes from. A visible
     /// <see cref="LiveResize"/> window paints a new size from inside this call, before it takes the rect
     /// (<see cref="PaintingAheadOfSize"/>): call it outside the window's own frame.</summary>
     void SetBoundsPx(RectF outerBoundsPx) { }
@@ -904,10 +905,6 @@ public interface IPlatformWindow : IDisposable
     /// a composited/detached window). Win32 <c>SetWindowPos(SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)</c>. Default: a
     /// no-op (a backend without window placement).</summary>
     void MoveToPx(Point2 outerOriginPx) { }
-
-    /// <summary>Minimum CLIENT size in physical px (Win32 <c>WM_GETMINMAXINFO</c>). Default <c>0×0</c> = no clamp, so
-    /// the primary window is unaffected; a detached mini-player sets a floor.</summary>
-    void SetMinClientSizePx(Size2 px) { }
 
     // ── size-to-content seam (AppHost.SizeToContent; the defaults are no-ops, so a backend without it never resizes) ──
 
@@ -932,7 +929,7 @@ public interface IPlatformWindow : IDisposable
     long UserResizeEpoch => 0;
 
     /// <summary>Tell the window whether it currently composites a LIVE video surface. Pushed by the host at the video
-    /// drain, one way, engine → PAL (the same direction as <see cref="SetMinClientSizePx"/>); the PAL only ever reads
+    /// drain, one way, engine → PAL (the same direction as <see cref="SetTitleBarRegions"/>); the PAL only ever reads
     /// a bool and never reaches back for the registry.
     ///
     /// <para>WHY A WINDOW NEEDS TO KNOW. A composited window DEFERS ALL PAINTING for the duration of an OS modal
