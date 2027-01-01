@@ -81,6 +81,76 @@ public sealed class Equalizer
     }
 }
 
+/// <summary>The FM pre-emphasis a <see cref="BroadcastProcessor"/> models: 50 µs (Europe and most of the world) or 75 µs (the
+/// Americas and South Korea). The receiver's de-emphasis undoes it exactly; what it changes is how soon the treble meets the
+/// peak limiter, which is the program-dependent treble loss of FM.</summary>
+public enum BroadcastEmphasis : byte
+{
+    /// <summary>50 µs (corner 3183 Hz).</summary>
+    Eu50 = 0,
+    /// <summary>75 µs (corner 2122 Hz).</summary>
+    Us75 = 1,
+}
+
+/// <summary>What the FM broadcast processor is doing right now (<see cref="BroadcastProcessor.ReadMeters"/>): the leveling gain the
+/// AGC applies (dB, either sign), each band's compression (dB, 0 or below: bass under 100 Hz, low mid to 400 Hz, mid to 1.6 kHz,
+/// presence to 6.4 kHz, treble above), the treble limiter's cut on the pre-emphasized top (dB, 0 or below), and how much of the
+/// program is processed (0 dry .. 1 processed: the on/off crossfade). <c>default</c> is the processor at rest.</summary>
+public readonly record struct BroadcastMeters(float LevelingDb, float BassDb, float LowMidDb, float MidDb, float PresenceDb, float TrebleDb,
+    float TrebleLimitDb, float Mix)
+{
+    /// <summary>The compressor bands, low to high.</summary>
+    public const int BandCount = 5;
+
+    /// <summary>Band <paramref name="index"/>'s compression (0 bass .. 4 treble); 0 outside the range.</summary>
+    public float Band(int index) => index switch
+    {
+        0 => BassDb, 1 => LowMidDb, 2 => MidDb, 3 => PresenceDb, 4 => TrebleDb, _ => 0f,
+    };
+}
+
+/// <summary>
+/// The FM broadcast processor's knobs (spec §7.10): the program processed as an FM station does it and heard through a receiver
+/// (AGC, five-band compression, emphasis-domain treble limiting, oversampled clipping, de-emphasis, the 15 kHz pilot low-pass).
+/// The PCM backend runs it on the master bus as <see cref="BroadcastStage"/>; every knob is a value the session reads each tick,
+/// so a change never republishes the graph, and on/off crossfades inside the stage (zero latency, no click).
+/// </summary>
+public sealed class BroadcastProcessor
+{
+    private int _carriedAgcBits;
+    private BroadcastStage? _meterSource;
+
+    /// <summary>Whether the processor is on.</summary>
+    public Signal<bool> Enabled { get; } = new(false);
+    /// <summary>How hard it works, 0..1: 0 light (2:1 bands at about 2 dB of compression, +4 dB into the clipper, a slow AGC),
+    /// 1 heavy (4:1 at about 7 dB, +8 dB into the clipper, a fast AGC).</summary>
+    public FloatSignal Density { get; } = new(0.5f);
+    /// <summary>The loudness the processed program is trimmed to (LUFS), so the effect is heard at the level the listener's
+    /// normalization chose: denser, not louder.</summary>
+    public Signal<float> TargetLufs { get; } = new(-14f);
+    /// <summary>The pre-emphasis it models.</summary>
+    public Signal<BroadcastEmphasis> Emphasis { get; } = new(BroadcastEmphasis.Eu50);
+
+    /// <summary>The last AGC gain (dB) a session's processor reported: the next session's processor starts there, so a skip does
+    /// not restart the AGC from 0 dB. Cross-thread safe.</summary>
+    internal float CarriedAgcDb
+    {
+        get => BitConverter.Int32BitsToSingle(Volatile.Read(ref _carriedAgcBits));
+        set => Volatile.Write(ref _carriedAgcBits, BitConverter.SingleToInt32Bits(value));
+    }
+
+    /// <summary>The stage of the session that plays now (the session registers it each control tick); null before the first one.</summary>
+    internal BroadcastStage? MeterSource
+    {
+        get => Volatile.Read(ref _meterSource);
+        set => Volatile.Write(ref _meterSource, value);
+    }
+
+    /// <summary>ANY THREAD, alloc-free: the live readings of the processor that plays now, for a meter polled once per frame. At rest
+    /// (<c>default</c>) before any session ran it and while none renders (paused, stopped, playing on another device).</summary>
+    public BroadcastMeters ReadMeters() => MeterSource?.ReadMeters() ?? default;
+}
+
 /// <summary>
 /// The player effects surface (spec §7.10). The PCM audio backend exposes a live graph behind these signals; the MF
 /// video backend returns an inert null-object (<see cref="NullAudioEffects"/>) — the two engines never co-mix.
@@ -89,6 +159,8 @@ public interface IAudioEffects
 {
     /// <summary>The graphic equalizer.</summary>
     Equalizer Equalizer { get; }
+    /// <summary>The FM broadcast processor (master bus, after the mix).</summary>
+    BroadcastProcessor Broadcast { get; }
     /// <summary>The crossfade overlap in ms (0 == gapless).</summary>
     FloatSignal CrossfadeMs { get; }
     /// <summary>The crossfade curve.</summary>
@@ -327,6 +399,8 @@ public sealed class AudioEffects : IAudioEffects
     /// <inheritdoc/>
     public Equalizer Equalizer { get; } = new();
     /// <inheritdoc/>
+    public BroadcastProcessor Broadcast { get; } = new();
+    /// <inheritdoc/>
     public FloatSignal CrossfadeMs { get; } = new(0f);
     /// <inheritdoc/>
     public Signal<CrossCurve> CrossfadeCurve { get; } = new(CrossCurve.EqualPower);
@@ -364,6 +438,8 @@ public sealed class NullAudioEffects : IAudioEffects
 
     /// <inheritdoc/>
     public Equalizer Equalizer { get; } = new();
+    /// <inheritdoc/>
+    public BroadcastProcessor Broadcast { get; } = new();
     /// <inheritdoc/>
     public FloatSignal CrossfadeMs { get; } = new(0f);
     /// <inheritdoc/>

@@ -662,6 +662,7 @@ to a `MaxBlock`; pull sizes vary without reallocation (the JUCE "never assume a 
   → [EQ]        // cascade of RBJ biquad bands, PER-CHANNEL, PER-VOICE (a fading-out track keeps its own EQ)
   → [Channel]   // mono/balance/crossfeed
   → [CrossfadeMixer]                         // ← the N-voice sum happens here
+  → [Broadcast?] // opt-in FM broadcast processor (BroadcastStage): session-owned, zero latency, a copy when off
   → [MasterEQ?] // optional global post-mix EQ (a separate stage)
   → [Limiter]   // TERMINAL, always present, ~-1.5 dBTP — after ANY gain/EQ boost
   → [SRC]       // ONLY if device-rate != mix-rate (normally elided)
@@ -670,6 +671,12 @@ to a `MaxBlock`; pull sizes vary without reallocation (the JUCE "never assume a 
 
 - **EQ lives PER-VOICE, pre-mixer** — during a crossfade the outgoing track keeps its own EQ curve while the
   incoming one has its own. A global post-mix EQ is a *separate*, optional stage.
+- **The broadcast processor is a sound effect, not normalization** (principle 15 stands): the listener turns it on to hear the
+  program as an FM station sends it (AGC, five-band compression, emphasis-domain treble limiting, 2× oversampled clipping,
+  de-emphasis, the 15 kHz pilot low-pass). It rides the SUMMED program (a crossfade is one signal to it; its state carries
+  across gapless joins), ahead of the limiter that catches its low-pass overshoot and of the volume. It is owned by the
+  session, not compiled into the published graph, so an EQ republish never resets its AGC; every filter is IIR, so it reports
+  0 latency and on/off is an 80 ms wet/dry crossfade inside the stage. Its output is trimmed to `BroadcastProcessor.TargetLufs`.
 - A read-only **`Tap` node** at a named point (default post-limiter / pre-SRC) copies into a lock-free ring for
   the FFT/visualizer — never a duplicated buffer path bolted on later. Exposed as `IReadSignal<VisualizerFrame>`.
 
@@ -936,6 +943,8 @@ manual listening pass.
 public interface IAudioEffects            // MF video backend returns an inert null-object in v1
 {
     Equalizer          Equalizer   { get; }
+    BroadcastProcessor Broadcast   { get; }   // Enabled · Density 0..1 · TargetLufs · Emphasis (Eu50 | Us75) — values, no republish;
+                                              // ReadMeters(): live leveling / per-band compression / treble limiting, any thread
     FloatSignal        CrossfadeMs { get; }   // 0 == gapless; N ms == overlap N frames
     Signal<CrossCurve> CrossfadeCurve { get; }// EqualPower (default) | Linear | Auto(correlation-hinted)
     Signal<NormMode>   Normalization { get; } // Off | Track | Album (default Album)
