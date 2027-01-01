@@ -698,11 +698,10 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     private float _rawDpiScale = 1f;   // the OS per-monitor DPI scale alone (dpi/96) — updated on WM_DPICHANGED
     private float _zoom = 1f;          // the browser-style app zoom (ZoomLadder-clamped); survives monitor hops
     private bool _closed;
-    // Detached-window minimum CLIENT size (physical px); (0,0) = no clamp (the primary window is untouched). Converted to
-    // a window (outer) minimum in the WM_GETMINMAXINFO handler via AdjustWindowRectExForDpi (client → window rect).
-    // Descriptor minimum CLIENT size (logical DIP) is resolved against the live per-monitor DPI on each query.
+    // WindowDesc.MinClientSizeDip: the opt-in minimum CLIENT size (logical DIP), resolved against the live per-monitor DPI on each
+    // query and converted to a window (outer) minimum in the WM_GETMINMAXINFO handler via AdjustWindowRectExForDpi (client → window
+    // rect); an empty axis keeps USER32's minimum tracking size.
     private readonly Size2 _minClientDip;
-    private Size2 _minClientPx;
     // WindowDesc.MaxClientSizeDip: the opt-in maximum CLIENT size (logical DIP), resolved against the live DPI on each
     // WM_GETMINMAXINFO exactly like the descriptor minimum; an empty axis keeps USER32's maximum tracking size.
     private readonly Size2 _maxClientDip;
@@ -1489,14 +1488,21 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     {
         int x = (int)MathF.Round(outerBoundsPx.X), y = (int)MathF.Round(outerBoundsPx.Y);
         int cx = (int)MathF.Max(1f, MathF.Round(outerBoundsPx.W)), cy = (int)MathF.Max(1f, MathF.Round(outerBoundsPx.H));
-        if (!_liveResize) { SetOwnWindowPos(x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE); return; }
-        // A LiveResize window takes a size its app asks for as it takes a step of an edge drag: painted ahead of the rect
-        // (PaintAheadOfSize). The host calls this outside its own frame (AppHost.PaintIntoAskedBounds).
-        _aheadTaken = false;
-        SetWindowPos(_hwnd, HWND.NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
-        // The size change left the whole client invalid (CS_HREDRAW | CS_VREDRAW), and the frame just shown is that paint: without this a
-        // WM_PAINT drew a second frame for every step.
-        if (_aheadTaken) ValidateRect(_hwnd, null);
+        float dpiScale = _rawDpiScale;
+        if (!_liveResize) SetOwnWindowPos(x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+        else
+        {
+            // A LiveResize window takes a size its app asks for as it takes a step of an edge drag: painted ahead of the rect
+            // (PaintAheadOfSize). The host calls this outside its own frame (AppHost.PaintIntoAskedBounds).
+            _aheadTaken = false;
+            SetWindowPos(_hwnd, HWND.NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+            // The size change left the whole client invalid (CS_HREDRAW | CS_VREDRAW), and the frame just shown is that paint: without
+            // this a WM_PAINT drew a second frame for every step.
+            if (_aheadTaken) ValidateRect(_hwnd, null);
+        }
+        // Onto a screen of another scale: Windows rescaled the window on the way (WM_DPICHANGED's rect replaced this one). That keeps its
+        // apparent size under a user's drag; here the rect was asked for, in the px of the screen it lies on.
+        if (_rawDpiScale != dpiScale) SetOwnWindowPos(x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     /// <summary>The engine's own sizing <c>SetWindowPos</c>: the host asked for this size and lays it out on its own frame, so no
@@ -1628,11 +1634,6 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
             return new RectF(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
         }
     }
-
-    /// <summary>Store the minimum CLIENT size (physical px). (0,0) = no clamp (the default — the primary window is
-    /// unaffected). The WM_GETMINMAXINFO handler converts it to a window (outer) minimum so the user cannot drag the
-    /// frame below a usable video size.</summary>
-    public void SetMinClientSizePx(Size2 px) => _minClientPx = px;
 
     // True while this window composites a live video child visual (pushed by the host's video drain). It exempts the
     // window from the composited edge-resize paint defer below: the child visual is placed FROM the frame loop, so with
@@ -2540,10 +2541,9 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
                 return false;
             case WM_ERASEBKGND: result = (LRESULT)1; return true;   // we paint every pixel — suppress the flicker-erase
             case WM_GETMINMAXINFO:
-                // Clamp only opted-in axes. A primary window requests a logical-DIP floor through WindowDesc; detached
-                // windows retain the dynamic physical-px setter. No request keeps USER32's default for that axis.
-                bool clampW = _minClientPx.Width > 0f || _minClientDip.Width > 0f;
-                bool clampH = _minClientPx.Height > 0f || _minClientDip.Height > 0f;
+                // Clamp only opted-in axes: a window requests a logical-DIP floor through WindowDesc. No request keeps USER32's
+                // default for that axis.
+                bool clampW = _minClientDip.Width > 0f, clampH = _minClientDip.Height > 0f;
                 // WindowDesc.MaxClientSizeDip: the opt-in ceiling, per axis, with the same DIP-to-px and frame arithmetic.
                 bool capW = _maxClientDip.Width > 0f, capH = _maxClientDip.Height > 0f;
                 if (clampW || clampH || capW || capH)
@@ -2553,13 +2553,8 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
                     result = DefWindowProcW(hWnd, msg, wParam, lParam);
                     uint dpi = GetDpiForWindow(hWnd);
                     if (dpi == 0) dpi = 96u;
-                    int clientW = _minClientPx.Width > 0f
-                        ? (int)MathF.Ceiling(_minClientPx.Width)
-                        : MinTrackSizing.DipToPx(_minClientDip.Width, dpi);
-                    int clientH = _minClientPx.Height > 0f
-                        ? (int)MathF.Ceiling(_minClientPx.Height)
-                        : MinTrackSizing.DipToPx(_minClientDip.Height, dpi);
-                    ClientToWindowPx(hWnd, clientW, clientH, out int minW, out int minH);
+                    ClientToWindowPx(hWnd, MinTrackSizing.DipToPx(_minClientDip.Width, dpi),
+                        MinTrackSizing.DipToPx(_minClientDip.Height, dpi), out int minW, out int minH);
                     MINMAXINFO* mmi = (MINMAXINFO*)(nint)lParam;
                     if (clampW) mmi->ptMinTrackSize.x = minW;
                     if (clampH) mmi->ptMinTrackSize.y = minH;

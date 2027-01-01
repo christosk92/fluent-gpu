@@ -3601,25 +3601,20 @@ public sealed partial class AppHost : IDisposable
         if (_isDetachedChild || _isHeadless || !_device.SupportsSecondarySwapchains || request.Content is null)
             return null;
         long openStartQpc = Stopwatch.GetTimestamp();
-        float scale = _window.Scale;
-        // WindowDesc takes PIXELS: the request is DIP, so scale it here or a 150% display opens the window at 2/3 size.
+        // The size here is only the one it is created with, on the screen Windows picks: it gets its own below, on its own screen.
         // CustomFrame: true — a detached video pop-out is borderless like every other Wavee window; without it Win32
         // always creates WS_OVERLAPPEDWINDOW and the OS caption (icon/title/min/max/close) shows on top of the video.
-        var desc = new WindowDesc(request.Title,
-            new Size2(request.InitialSizeDip.Width * scale, request.InitialSizeDip.Height * scale), scale,
+        var desc = new WindowDesc(request.Title, request.InitialSizeDip, _window.Scale,
             Composited: true, CustomFrame: true, SkipDropAndTouchpad: true,   // a video pop-out takes no file drop (F110)
+            // A 16:9-ish client floor so the mini-player can never be dragged down to an unusable sliver (caller-overridable). In DIP,
+            // as the ceiling: the platform resolves both at the scale of the screen the window is on.
+            MinClientSizeDip: request.MinClientSizeDip is { Width: > 0f, Height: > 0f } floor ? floor : new Size2(320f, 180f),
             // Born topmost when asked (WS_EX_TOPMOST at creation), not only after the reveal's SetWindowPos: the window is in the
             // topmost band from its first z-order placement, whatever activation happens around the reveal.
             Topmost: request.AlwaysOnTop, ToolWindow: request.ToolWindow,
-            // An opted-in pop-out follows an edge drag live; the ceiling is resolved by the platform at the live DPI.
+            // An opted-in pop-out follows an edge drag live.
             LiveResize: request.LiveResize, MaxClientSizeDip: request.MaxClientSizeDip, Maximizable: request.Maximizable);
         var win = _app.CreateWindow(desc);
-
-        // A 16:9-ish client floor so the mini-player can never be dragged down to an unusable sliver (caller-overridable).
-        var minDip = request.MinClientSizeDip;
-        win.SetMinClientSizePx(minDip.Width > 0f && minDip.Height > 0f
-            ? new Size2(minDip.Width * scale, minDip.Height * scale)
-            : new Size2(320f * scale, 180f * scale));
 
         // A RESTORED placement wins (the user put it there last time), clamped into the work area of the monitor nearest
         // to it — so a window remembered on a display that has since been unplugged still opens somewhere visible instead
@@ -3630,37 +3625,30 @@ public sealed partial class AppHost : IDisposable
         bool haveRestored = restored.W > 1f && restored.H > 1f;
         // The clamp is WindowPlacementRules', shared with the main window's restore (AppOptions.InitialBoundsPx).
         var work = _app.GetWorkArea(haveRestored ? WindowPlacementRules.Anchor(restored) : OwnerMonitorAnchorPx());
+        // A restored rect is the outer rect the user left, so it is taken as it is.
         if (haveRestored) win.SetBoundsPx(WindowPlacementRules.ClampIntoWorkArea(restored, work));
-        else if (!work.IsInfinite)
+        else
         {
-            float wPx = request.InitialSizeDip.Width * scale;
-            float hPx = request.InitialSizeDip.Height * scale;
-            float margin = 24f * scale;
-            float x = work.X + work.W - wPx - margin;
-            float y = work.Y + work.H - hPx - margin;
-            if (x < work.X) x = work.X;   // keep the left/top edges on-screen for an over-large request
-            if (y < work.Y) y = work.Y;
-            win.SetBoundsPx(new RectF(x, y, wPx, hPx));
+            // Onto its screen first: its scale and its frame are that screen's. Sized with the main window's Scale instead, and then
+            // moved there from the screen it was created on, it opened at two thirds of its size beside a 150 % main screen (and that
+            // Scale carries the app's zoom, which a detached window does not have). Over the whole work area, so that no window is
+            // large enough to lie mostly on the neighbouring screen and keep that one's scale.
+            if (!work.IsInfinite) win.SetBoundsPx(work);
+            float scale = win.Scale, margin = 24f * scale;
+            var outer = win.OuterBoundsPx;
+            var client = win.ClientSizePx;
+            // The request is the CLIENT size: the caption + borders come on top, measurable now that the window exists.
+            float w = request.InitialSizeDip.Width * scale + MathF.Max(0f, outer.W - client.Width);
+            float h = request.InitialSizeDip.Height * scale + MathF.Max(0f, outer.H - client.Height);
+            win.SetBoundsPx(work.IsInfinite ? new RectF(outer.X, outer.Y, w, h)
+                : new RectF(MathF.Max(work.X, work.X + work.W - w - margin),   // an over-large request keeps its left/top edges on-screen
+                            MathF.Max(work.Y, work.Y + work.H - h - margin), w, h));
         }
 
         // The window stays HIDDEN (F115): it is composited (no redirection bitmap), so showing it before its swapchain has a
         // presented frame put an empty or see-through topmost rectangle on screen for the whole open. The host reveals it
         // (TryRevealDetached) once its own first present has landed. GetWindowRect / GetClientRect, and with them the
-        // chrome measurement below, work on a hidden HWND.
-        // SetBoundsPx above sized the OUTER rect to the requested CLIENT size, so the caption + borders ate into the
-        // content (a 480×270 request produced a ~470×230 client). Now that the window exists its chrome is measurable:
-        // grow the outer rect by that difference, anchored at the bottom-right corner it was placed on. A restored
-        // placement is already an outer rect the user chose, so it is left alone.
-        if (!haveRestored)
-        {
-            var outer = win.OuterBoundsPx;
-            var client = win.ClientSizePx;
-            float dw = outer.W - client.Width, dh = outer.H - client.Height;
-            if (outer.W > 0f && client.Width > 0f && (dw > 0f || dh > 0f))
-                win.SetBoundsPx(new RectF(MathF.Max(work.IsInfinite ? outer.X - dw : work.X, outer.X - dw),
-                                          MathF.Max(work.IsInfinite ? outer.Y - dh : work.Y, outer.Y - dh),
-                                          outer.W + dw, outer.H + dh));
-        }
+        // chrome measurement above, work on a hidden HWND.
 
         // Create the host ONLY AFTER the window is created + sized, so its swapchain, first layout, and published
         // Viewport.Size all use the FINAL client size. A host constructed before SetBoundsPx reads a 0×0 /

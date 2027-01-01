@@ -359,7 +359,6 @@ public sealed partial class OffscreenWindow : IPlatformWindow
     public long DisplayRefreshPeriodQpc => Model.DisplayRefreshPeriodQpc;
     public FluentGpu.Media.SizeI MonitorSizePx => Model.MonitorSizePx;
     public void SetBoundsPx(RectF outerBoundsPx) => Model.SetBoundsPx(outerBoundsPx);
-    public void SetMinClientSizePx(Size2 px) => Model.SetMinClientSizePx(px);
     public void SetHasLiveVideo(bool hasLiveVideo) => Model.SetHasLiveVideo(hasLiveVideo);
 
     /// <summary>The host disposes its window on teardown; the hidden HWND stays until <see cref="OffscreenSurface.Dispose"/>.</summary>
