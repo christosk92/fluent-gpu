@@ -726,10 +726,12 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     // the WM_SIZE with that, not with the size already reported ahead).
     private bool _paintingAhead;
     private int _aheadW, _aheadH, _aheadFromW, _aheadFromH;
+    private bool _aheadTaken;        // the last WM_SIZE was that size: what the window shows of it is painted
     private WINDOWPOS _heldStep;     // a step that arrived inside the previous step's paint (ApplyHeldStep)
     private bool _heldStepPending;
-    // > 0 while the engine's own SetWindowPos runs (a bounds, client-size, full-screen or DPI change the host asked for): the host is
-    // already laying that size out or will at its next frame, so no frame is painted ahead of it from inside the call.
+    // > 0 while the engine's own SetWindowPos runs (a client-size, full-screen or DPI change, or the bounds of a window without
+    // LiveResize): the host is already laying that size out or will at its next frame, so no frame is painted ahead of it from inside
+    // the call. The bounds of a LiveResize window are not such a call: see SetBoundsPx.
     private int _engineWindowPos;
     // WindowDesc.Resizable false: the edge/corner sizing hits answer HTBORDER and the maximize box is dropped. The thick
     // frame itself stays, so the frame metrics (AdjustForFrame), the DWM shadow and the rounded corners are unchanged.
@@ -838,7 +840,7 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
         _resizable = desc.Resizable;       // WM_NCHITTEST may run inside CreateWindowExW
         // A custom-frame TOOL window keeps no system menu: DWM otherwise draws its small caption close button over the
         // reclaimed caption strip (the client's top-right corner) — the engine draws all the chrome there is.
-        _style = StyleFor(desc.Resizable, desc.ToolWindow, desc.CustomFrame);
+        _style = StyleFor(desc.Resizable, desc.ToolWindow, desc.CustomFrame, desc.Maximizable);
         _noActivate = desc.NoActivate;
         // NoActivate: WS_EX_NOACTIVATE keeps a click (and the system) from activating it; WS_EX_APPWINDOW keeps its taskbar button.
         _exStyle = (desc.Composited ? (uint)WS_EX_NOREDIRECTIONBITMAP : 0u)
@@ -892,7 +894,7 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
         WindowRestorePlan plan = default;
         if (restore)
         {
-            plan = Win32Placement.Resolve(desc.InitialBoundsPx, desc.InitialMaximized && desc.Resizable, desc.CustomFrame, desc.Resizable, desc.ToolWindow);
+            plan = Win32Placement.Resolve(desc.InitialBoundsPx, desc.InitialMaximized && desc.Resizable && desc.Maximizable, desc.CustomFrame, desc.Resizable, desc.ToolWindow);
             createX = (int)plan.BoundsPx.X; createY = (int)plan.BoundsPx.Y;
             createW = (int)plan.BoundsPx.W; createH = (int)plan.BoundsPx.H;
             if (plan.Maximized) createStyle |= WsMaximize;
@@ -1225,7 +1227,10 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
         RefreshClientSize();
     }
 
-    public void SetTitle(StringId title) { }
+    public void SetTitle(string title)
+    {
+        if (!_closed) fixed (char* t = title) SetWindowTextW(_hwnd, t);
+    }
     public IPlatformTextInput TextInput => _textInput;
 
     // ── custom-titlebar seam (IPlatformWindow; live only when WindowDesc.CustomFrame) ────────────────────────────────
@@ -1269,11 +1274,11 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     {
         HMENU sys = GetSystemMenu(hWnd, false);
         if (sys == HMENU.NULL) return;
-        bool zoomed = IsZoomed(hWnd);
+        bool zoomed = IsZoomed(hWnd), canMaximize = ((uint)GetWindowLongPtrW(hWnd, GWL_STYLE) & WsMaximizeBox) != 0;
         EnableMenuItem(sys, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(sys, SC_MOVE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
         EnableMenuItem(sys, SC_SIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
-        EnableMenuItem(sys, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+        EnableMenuItem(sys, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed || !canMaximize ? MF_GRAYED : MF_ENABLED));
         EnableMenuItem(sys, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
         // No SetMenuDefaultItem: the Win11 shell's RIGHT-CLICK caption menu has no default (bold) item —
         // only the icon double-click path defaults to Close.
@@ -1481,9 +1486,18 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     // exact for x ≥ 1, but for 0 < x < 1 the OLD (int) cast still produced 0 after truncation — MoveToPx below never
     // touches size at all, so this fix is scoped to the one call site that can request a degenerate size.
     public void SetBoundsPx(RectF outerBoundsPx)
-        => SetOwnWindowPos((int)MathF.Round(outerBoundsPx.X), (int)MathF.Round(outerBoundsPx.Y),
-            (int)MathF.Max(1f, MathF.Round(outerBoundsPx.W)), (int)MathF.Max(1f, MathF.Round(outerBoundsPx.H)),
-            SWP_NOZORDER | SWP_NOACTIVATE);
+    {
+        int x = (int)MathF.Round(outerBoundsPx.X), y = (int)MathF.Round(outerBoundsPx.Y);
+        int cx = (int)MathF.Max(1f, MathF.Round(outerBoundsPx.W)), cy = (int)MathF.Max(1f, MathF.Round(outerBoundsPx.H));
+        if (!_liveResize) { SetOwnWindowPos(x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE); return; }
+        // A LiveResize window takes a size its app asks for as it takes a step of an edge drag: painted ahead of the rect
+        // (PaintAheadOfSize). The host calls this outside its own frame (AppHost.PaintIntoAskedBounds).
+        _aheadTaken = false;
+        SetWindowPos(_hwnd, HWND.NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+        // The size change left the whole client invalid (CS_HREDRAW | CS_VREDRAW), and the frame just shown is that paint: without this a
+        // WM_PAINT drew a second frame for every step.
+        if (_aheadTaken) ValidateRect(_hwnd, null);
+    }
 
     /// <summary>The engine's own sizing <c>SetWindowPos</c>: the host asked for this size and lays it out on its own frame, so no
     /// frame is painted ahead of it (<see cref="PaintAheadOfSize"/>) from inside the call.</summary>
@@ -1549,8 +1563,8 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     }
 
     /// <summary>WM_WINDOWPOSCHANGING of a <see cref="LiveResize"/> window (after USER32's min/max clamp): when the window is about
-    /// to take a client size the engine did not ask for (an edge drag of the modal loop, Snap, another program's
-    /// <c>SetWindowPos</c>), report that size now and paint it (<see cref="PaintingAheadOfSize"/>): the host lays it out and presents
+    /// to take another client size (an edge drag of the modal loop, Snap, another program's <c>SetWindowPos</c>, the app's own
+    /// <see cref="SetBoundsPx"/>), report that size now and paint it (<see cref="PaintingAheadOfSize"/>): the host lays it out and presents
     /// it with its GPU work done, and only then does the window take the rect. A frame painted at the WM_SIZE, after the rect change,
     /// reached DWM a composition after the rect on most steps (the mini player's filmed drags: 26-69 % of the drag frames showed the
     /// previous step's frame in the new rect, the still edges a step short of the window's).</summary>
@@ -1629,10 +1643,10 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
     public void SetHasLiveVideo(bool hasLiveVideo) => _hasLiveVideo = hasLiveVideo;
 
     // The window style a WindowDesc creates (the ctor's own rule), so a placement resolved before the window exists
-    // (Win32Placement.Resolve) frames it exactly as the ctor will.
-    private static uint StyleFor(bool resizable, bool toolWindow, bool customFrame)
+    // (Win32Placement.Resolve) frames it exactly as the ctor will. The maximize box changes no metric of the frame.
+    private static uint StyleFor(bool resizable, bool toolWindow, bool customFrame, bool maximizable = true)
     {
-        uint style = resizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~WsMaximizeBox;
+        uint style = resizable && maximizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~WsMaximizeBox;
         if (toolWindow && customFrame) style &= ~WsSysMenu;
         return style;
     }
@@ -2576,6 +2590,7 @@ public sealed unsafe partial class Win32Window : IPlatformWindow, IInputPacingSo
                     bool aheadArrived = _aheadW > 0 && nw == _aheadW && nh == _aheadH && _w == nw && _h == nh;
                     int fromW = aheadArrived ? _aheadFromW : _w, fromH = aheadArrived ? _aheadFromH : _h;
                     _aheadW = _aheadH = 0;
+                    _aheadTaken = aheadArrived;
                     heldSizeArrived |= aheadArrived;
                     nuint kind = (nuint)wParam;
                     // IPlatformWindow.UserResizeEpoch, the no-modal-loop half (see _fitTargetW): a restored→restored size

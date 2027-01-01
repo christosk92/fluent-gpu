@@ -107,7 +107,8 @@ public interface IPlatformWindow : IDisposable
                                                   //   exposes WindowState State; IsMinimized == State==Minimized.
                                                   //   Occlusion is deliberately NOT an activation input (not portable).
     int  PumpInto(ref InputEventRing ring);      // drain WM_*/NSEvent → InputEvent/WindowEvent POD
-    void SetTitle(StringId t);
+    void SetTitle(string t);                     // the OS's title (taskbar, Alt+Tab); a string, not an interned id: a song's
+                                                 //   title changes with the song
     void Show(); void Activate(); void RequestClose();
     void RequestFrame();                         // coalesced "produce a frame" (sets a dirty flag)
     void SetCursor(CursorId id);                 // L10 — apply the resolved cursor (Win32: SetCursor/LoadCursor,
@@ -207,8 +208,10 @@ The production-pacing policy remains owned by [threading-render-seam.md §11.1](
 - **Overlay shape (desktop widgets):** `WindowDesc.Topmost` (`WS_EX_TOPMOST`, live via `IPlatformWindow.SetTopmost`),
   `ToolWindow` (`WS_EX_TOOLWINDOW`: no taskbar button / Alt+Tab; a custom-frame tool window also drops `WS_SYSMENU`,
   or DWM draws its small close button over the reclaimed caption; the host asks DWM for `DWMWCP_ROUND` so it keeps
-  the Win11 corners) and `Resizable` (false: the thick frame stays for metrics/shadow/corners, `WM_NCHITTEST` maps
-  the sizing edges to `HTBORDER`, no maximize box). `FluentApp` surfaces them as `AppOptions.{Topmost,ToolWindow,
+  the Win11 corners), `Resizable` (false: the thick frame stays for metrics/shadow/corners, `WM_NCHITTEST` maps
+  the sizing edges to `HTBORDER`, no maximize box) and `Maximizable` (false: no maximize box alone, so neither a double-click
+  on a caption region nor the system menu maximizes; the edges still size. `DetachedWindowRequest.Maximizable` passes it on:
+  a window that is dragged by its whole surface is one caption). `FluentApp` surfaces them as `AppOptions.{Topmost,ToolWindow,
   Resizable,Acrylic}` plus `SetTopmost` / `SetWindowMaterialAcrylic` / `WindowBoundsPx` / `MoveWindowPx` /
   `ResizeWindow` (client DIP at the raw DPI scale). `Acrylic` = `DWMSBT_TRANSIENTWINDOW` on the same composited sheet
   as Mica.
@@ -260,8 +263,14 @@ The production-pacing policy remains owned by [threading-render-seam.md §11.1](
   frame was presented (`AppHost.WaitLiveResizePresent`: render turns until its publication was presented, at most three
   refresh periods), its GPU work retired before the flip (the render turn's geometry-motion fence wait); only then does the
   window take the rect, so the flip and the rect reach the same DWM composition and the `WM_SIZE` that follows paints
-  nothing. This holds for an edge drag and for another program's `SetWindowPos` or Snap; the engine's own sizing calls
-  (`SetBoundsPx`, client resize, full screen, the DPI rect) are laid out by the host's own frame instead. A step that arrives
+  nothing. This holds for an edge drag, for another program's `SetWindowPos` or Snap, and for the app's own sizes
+  (`SetBoundsPx`); the client resize, full screen and the DPI rect are laid out by the host's own frame instead. An app asks for a
+  size from inside that window's frame (a glide stepped by its frame clock), and a frame is never painted from inside another:
+  `IDetachedVideoWindow.SetBounds` only holds the rect, the latest wins, and the window's next frame is the one painted ahead of it
+  (`AppHost.AskBounds` / `PaintIntoAskedBounds`; in the OS's modal loop the keep-alive frame). One frame is one step, `BoundsPx`
+  reads the held rect back, and a window that shows no frame (hidden, minimized, covered, not revealed) or is in full screen takes the
+  rect at once. Set at once from inside the frame, the rect was on screen one or two compositions before its content: an
+  unpainted strip at the growing edge. A step that arrives
   while the previous one is painting (a message pumped inside the paint) is held and applied from a posted message after
   it, never under it. A pop-out's present waits on its own slot (its previous present must have been composed), so a step
   costs about one refresh. The loop timer keeps its ≤30 Hz ticks under the move rule. Painting after the rect (at

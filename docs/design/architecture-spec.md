@@ -459,7 +459,7 @@ public interface IPlatformApp : IDisposable { IPlatformWindow CreateWindow(in Wi
 public interface IPlatformWindow : IDisposable { NativeHandle Handle { get; } Size2 ClientSizePx { get; }
     Scale Scale { get; } bool IsOccluded { get; } bool IsMinimized { get; }
     int PumpInto(ref InputEventRing ring);   // WindowEvent + InputEvent POD drained once/frame (NOT C# events)
-    void SetTitle(StringId t); void Show(); void Activate(); void RequestClose(); }
+    void SetTitle(string t); void Show(); void Activate(); void RequestClose(); }
 public interface IPlatformAppLoop { void RunBlocking(FrameCallback onFrame); bool PumpOnce(out bool quit);
     void RequestFrame(); void Post<TState>(TState s, Action<TState> cb); }   // struct-state overload, no closure
 ```

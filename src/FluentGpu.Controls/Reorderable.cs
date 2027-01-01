@@ -1,9 +1,9 @@
 using FluentGpu.Dsl;
 using FluentGpu.Foundation;
-using FluentGpu.Hooks;
 using FluentGpu.Input;
 using FluentGpu.Reconciler;
 using FluentGpu.Scene;
+using FluentGpu.Signals;
 
 namespace FluentGpu.Controls;
 
@@ -108,6 +108,8 @@ public sealed class Reorderable
     private float _pointerDelta;         // latest pointer main-axis travel since the press (window space)
     private NodeHandle _liftSource;      // the lifted item's node as the session first named it (Null until then)
     private bool _sourceLost;            // that node left the tree mid-gesture (virtualized away): follow the session instead
+    private Func<DragState>? _lostState;    // the live drag of the window that lift is in, and its edges (the session's own, copied)
+    private Signal<int>? _lostEpoch;
     private float _pressMain = float.NaN;   // the press point (window space, main axis), derived while the source was live
 
     public Reorderable(string kind)
@@ -507,14 +509,13 @@ public sealed class Reorderable
     }
 
     /// <summary>The lifted row's node left the tree mid-gesture (<see cref="_sourceLost"/>), so its L1 completion and cancel
-    /// can never arrive. Read during the consumer's render: it subscribes that render to the drag's edges (the host's
-    /// <c>DragEpoch</c>, bumped at the session's end), and once the session is over without a drop on this list
+    /// can never arrive. Read during the consumer's render: it subscribes that render to the drag's edges (the epoch of the
+    /// window the drag runs in, bumped at the session's end), and once the session is over without a drop on this list
     /// (<see cref="OnTargetDrop"/> commits one) it ends the lift here — state only, no re-render request (this IS the render).</summary>
     private void SettleLostGesture()
     {
-        var hooks = InputHooks.Current.Default;
-        if (hooks.DragEpoch is { } epoch) _ = epoch.Value;
-        if (hooks.GetDragState?.Invoke() is { Active: true }) return;
+        if (_lostEpoch is { } epoch) _ = epoch.Value;
+        if (_lostState?.Invoke() is { Active: true }) return;
         _sourceLost = false;
         _selfDrop = false;
         AnnounceEnd(ReorderAnnounceKind.Cancel);
@@ -685,6 +686,7 @@ public sealed class Reorderable
                 // The row was virtualized away (the session reparented onto the root): no more L1 deltas, completion or cancel
                 // from it. Track the session's pointer against the press point instead, and render the row lifted if it returns.
                 _sourceLost = true;
+                (_lostState, _lostEpoch) = (s.LiveState, s.LiveEpoch);
                 Changed();
             }
             if (!_sourceLost) _pressMain = main - _pointerDelta;   // the press point, refreshed while the source still reports

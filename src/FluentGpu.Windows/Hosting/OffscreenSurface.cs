@@ -321,7 +321,7 @@ public sealed partial class OffscreenWindow : IPlatformWindow
 
     public bool SizedInModalLoop => Inner.SizedInModalLoop;
     public void SetCursor(CursorId id) => Inner.SetCursor(id);
-    public void SetTitle(StringId title) => Inner.SetTitle(title);
+    public void SetTitle(string title) => Inner.SetTitle(title);
     public void Show() => Inner.Show();
     public void Hide() => Inner.Hide();
     public bool IsVisible => Inner.IsVisible;

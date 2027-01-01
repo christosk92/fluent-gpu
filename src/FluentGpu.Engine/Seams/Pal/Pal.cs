@@ -527,7 +527,9 @@ public interface IPlatformPopupWindow : IDisposable
 /// the main window keeps the defer. <paramref name="MaxClientSizeDip"/> is the opt-in maximum tracking size in logical DIP,
 /// resolved like <paramref name="MinClientSizeDip"/> (live DPI plus the frame); an empty axis keeps USER32's default.
 /// <paramref name="NoActivate"/>: a window that never takes the foreground or the keyboard (a test run beside the person's work): every
-/// show leaves the active window active, a click does not activate it, and an activation redirect does not bring it up.</summary>
+/// show leaves the active window active, a click does not activate it, and an activation redirect does not bring it up.
+/// <paramref name="Maximizable"/> false = the window has no maximize box, so neither a double-click on its caption nor the system menu
+/// maximizes it; its edges still size it.</summary>
 public readonly record struct WindowDesc(
     string Title,
     Size2 SizePx,
@@ -544,7 +546,8 @@ public readonly record struct WindowDesc(
     bool InitialMaximized = false,
     bool LiveResize = false,
     Size2 MaxClientSizeDip = default,
-    bool NoActivate = false);
+    bool NoActivate = false,
+    bool Maximizable = true);
 
 /// <summary>How native input should affect a bounded platform wait.</summary>
 public enum PlatformInputWakePolicy : byte
@@ -746,7 +749,7 @@ public interface IPlatformWindow : IDisposable
     bool LiveResize => false;
 
     /// <summary>True while a <see cref="LiveResize"/> window paints the frame for a size it is about to take (inside
-    /// <c>WM_WINDOWPOSCHANGING</c>, from an edge drag or another program's <c>SetWindowPos</c>): <see cref="ClientSizePx"/> already
+    /// <c>WM_WINDOWPOSCHANGING</c>, from an edge drag, another program's <c>SetWindowPos</c> or <see cref="SetBoundsPx"/>): <see cref="ClientSizePx"/> already
     /// reports that size, and the host lays it out as a resize step and returns only once the frame was presented with its GPU work
     /// done. The window applies the rect right after, so the flip and the rect land in the same composition: a frame drawn for the
     /// old size is never shown in the new rect (its far edges a step short of the window's, the stale-frame wobble). Default false.</summary>
@@ -756,7 +759,9 @@ public interface IPlatformWindow : IDisposable
     bool SizedInModalLoop => false;
 
     void SetCursor(CursorId id);                                   // L10 cursor seam
-    void SetTitle(StringId title);
+    /// <summary>The window's title, as the OS shows it outside the window (Win32 <c>SetWindowTextW</c>: the taskbar, Alt+Tab, a screen reader).
+    /// UI thread; a string, not an interned id, since a title that names content changes with the content.</summary>
+    void SetTitle(string title);
     void Show();
     /// <summary>Show the window WITHOUT activating it (Win32 <c>SW_SHOWNOACTIVATE</c>): a window that appears on its own (a mini
     /// player's reveal) must not take the keyboard focus from the app the user is typing in. A click on it still activates it.
@@ -888,7 +893,9 @@ public interface IPlatformWindow : IDisposable
     void SetSystemTransitions(bool enabled) { }
 
     /// <summary>Programmatically move/resize the window in physical virtual-screen px (restore saved geometry, fit to
-    /// content). Win32 <c>SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)</c>. The rect is the OUTER window rect.</summary>
+    /// content). Win32 <c>SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)</c>. The rect is the OUTER window rect. A visible
+    /// <see cref="LiveResize"/> window paints a new size from inside this call, before it takes the rect
+    /// (<see cref="PaintingAheadOfSize"/>): call it outside the window's own frame.</summary>
     void SetBoundsPx(RectF outerBoundsPx) { }
 
     /// <summary>Programmatically MOVE the window (outer origin, physical virtual-screen px) WITHOUT touching its size —
