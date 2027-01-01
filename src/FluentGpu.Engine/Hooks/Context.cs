@@ -132,11 +132,14 @@ public static class VideoCompositor
 /// False (the default) keeps the composited defer: the content stays at its pre-drag size until mouse-up.</param>
 /// <param name="MaxClientSizeDip">Optional maximum client size (DIP) the user can drag the window to; an empty axis has no
 /// ceiling beyond the platform's (<see cref="WindowDesc.MaxClientSizeDip"/>).</param>
+/// <param name="Maximizable">False: neither a double-click where the window can be dragged nor the system menu maximizes it
+/// (<see cref="WindowDesc.Maximizable"/>). For a small window that is dragged by its whole surface.</param>
 public readonly record struct DetachedWindowRequest(
     string Title, FluentGpu.Foundation.Size2 InitialSizeDip, Component Content, bool AlwaysOnTop = true,
     FluentGpu.Foundation.RectF InitialBoundsPx = default, FluentGpu.Foundation.Size2 MinClientSizeDip = default,
     bool NoActivate = false, WindowMaterial? Material = null, bool MaterialDark = true, bool ToolWindow = false,
-    bool DragAnywhere = false, bool LiveResize = false, FluentGpu.Foundation.Size2 MaxClientSizeDip = default);
+    bool DragAnywhere = false, bool LiveResize = false, FluentGpu.Foundation.Size2 MaxClientSizeDip = default,
+    bool Maximizable = true);
 
 /// <summary>Where a pop-out open spent its time, split so a slow open names its stage (F110). The window is created hidden and
 /// revealed once its first frame has presented, so the four stages are separate costs and only the first two are paid
@@ -183,7 +186,9 @@ public interface IDetachedVideoWindow
     /// <summary>Change this window's own system backdrop and dark attribute (a theme switch): the ground follows (a backdrop clears
     /// transparent while active, <see cref="WindowMaterial.None"/> clears to the theme's opaque ground). Default: no-op.</summary>
     void SetMaterial(WindowMaterial material, bool dark) { }
-    /// <summary>Move/resize the window (outer rect, physical virtual-screen px).</summary>
+    /// <summary>Move/resize the window (outer rect, physical virtual-screen px). A <see cref="DetachedWindowRequest.LiveResize"/> window takes
+    /// the rect with its next frame, which is laid out for it and reaches the screen with it, so an app that glides its window calls
+    /// this once a frame from that window's frame clock; the latest rect wins. Any other window takes it at once.</summary>
     void SetBounds(FluentGpu.Foundation.RectF outerBoundsPx);
     /// <summary>Fade and scale the whole window on the compositor (<see cref="FluentGpu.Pal.WindowPresentationMotion"/>): an open or
     /// close that is one motion instead of a window popping in or out. Call it right after the open for the starting hold (it rides the
@@ -203,7 +208,7 @@ public interface IDetachedVideoWindow
 
     /// <summary>Where the window is NOW (outer rect, physical virtual-screen px), or an empty rect when the backend
     /// cannot report it. The read side of <see cref="SetBounds"/> — an owner that wants to reopen the window where the
-    /// user left it has to be able to ask.</summary>
+    /// user left it has to be able to ask. A rect still waiting for the window's next frame already reads back.</summary>
     FluentGpu.Foundation.RectF BoundsPx => default;
     /// <summary>Retitle a live window (the OS taskbar / Alt+Tab text), so a title that describes CONTENT can follow the
     /// content instead of being frozen at whatever was playing when the window opened.</summary>

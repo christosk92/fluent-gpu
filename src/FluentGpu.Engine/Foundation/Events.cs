@@ -501,6 +501,14 @@ public sealed class DragSession
     public KeyModifiers Mods;
     public PointerKind Pointer;
 
+    /// <summary>The live drag of the window this session runs in, as that window's <c>InputHooks.GetDragState</c> reads it (active through the
+    /// chip's settle too), and the signal it bumps on the drag's edges, the end included (<c>InputHooks.DragEpoch</c>). Set once by the host
+    /// and kept across gestures, so a handler that has to follow its gesture past the session copies them: the process-wide
+    /// <c>InputHooks.Current.Default</c> is the main window's, and a detached window's drag never shows there. Null without a host.</summary>
+    public Func<DragState>? LiveState { get; internal set; }
+    /// <inheritdoc cref="LiveState"/>
+    public FluentGpu.Signals.Signal<int>? LiveEpoch { get; internal set; }
+
     // ── Offers: a drag that carries several representations at once ──────────────────────────────────────────────────
     // An in-app DragSource has ONE kind. An OS drag can carry several clipboard formats at once (a browser link drag is
     // a Uri AND its Text; an Outlook attachment can be Files AND Text), and each becomes one OFFER. The engine matches a

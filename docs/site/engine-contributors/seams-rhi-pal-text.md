@@ -93,7 +93,7 @@ public interface IPlatformWindow : IDisposable
     void WaitForWork(int timeoutMs);             // block until work or timeout (negative = forever); idle without busy-spin
     Action? PaintRequested { get; set; }         // OS demands a repaint outside the loop (modal move/resize)
     void SetCursor(CursorId id);
-    void SetTitle(StringId title);
+    void SetTitle(string title);
     void Show();
     IPlatformTextInput TextInput { get; }        // per-window IME/text-services seam
     // ── custom-titlebar (WindowDesc.CustomFrame); defaults are no-ops ──

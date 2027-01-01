@@ -613,8 +613,9 @@ virtual list: the displaced rows slide aside through their FLIP exactly as in a 
 the realized window (the dwell holds it home while an edge auto-scroll carries the list); a Stationary drag carries on through
 its chip (`DragDropContext.PruneDead`), and `Reorderable` follows the gesture through its drop target from then on: the slot
 tracks the session's pointer against the press point, a release over the list commits there, the session's end without one
-cancels (read on the consumer's next render through the host's `DragEpoch`), and the row renders lifted (the Stationary dim,
-no hit test) wherever it re-enters the window.
+cancels (read on the consumer's next render through the drag epoch of the window the drag runs in, `DragSession.LiveEpoch`: a
+detached window's drag is not the main window's), and the row renders lifted (the Stationary dim, no hit test) wherever it
+re-enters the window.
 
 `ExtentTableVirtualLayout` is the exact-geometry stack for KNOWN unequal extents (a queue's headers, rows, "show more" rows,
 a lead card): the owner restates every extent each render, prefix sums answer offsets and windowing is a binary search, so the

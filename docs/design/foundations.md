@@ -399,7 +399,7 @@ public interface IPlatformWindow
     event Action<Size2> Resized;
     event Action<InputEvent> Input;          // unified InputEvent (see §6)
     event Action Closed;
-    void SetTitle(ReadOnlySpan<char> t);
+    void SetTitle(string t);
     void Invalidate();                        // request a frame
 }
 

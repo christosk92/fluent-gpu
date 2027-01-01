@@ -3612,7 +3612,7 @@ public sealed partial class AppHost : IDisposable
             // topmost band from its first z-order placement, whatever activation happens around the reveal.
             Topmost: request.AlwaysOnTop, ToolWindow: request.ToolWindow,
             // An opted-in pop-out follows an edge drag live; the ceiling is resolved by the platform at the live DPI.
-            LiveResize: request.LiveResize, MaxClientSizeDip: request.MaxClientSizeDip);
+            LiveResize: request.LiveResize, MaxClientSizeDip: request.MaxClientSizeDip, Maximizable: request.Maximizable);
         var win = _app.CreateWindow(desc);
 
         // A 16:9-ish client floor so the mini-player can never be dragged down to an unusable sliver (caller-overridable).
@@ -3809,6 +3809,7 @@ public sealed partial class AppHost : IDisposable
         if (child._window.IsClosed || child._revealPending || child.RenderFailed || !_detachedHosts.Contains(child)) return false;
         var w = child._window;
         if (w.IsFullscreen) w.SetFullscreen(false);
+        child.TakeAskedBoundsNow();
         child.FlushPendingBoundsChange();
         child._warmParked = true;
         w.Hide();
@@ -3828,7 +3829,7 @@ public sealed partial class AppHost : IDisposable
         var restored = request.InitialBoundsPx;
         if (restored.W > 1f && restored.H > 1f)
             w.SetBoundsPx(WindowPlacementRules.ClampIntoWorkArea(restored, _app.GetWorkArea(WindowPlacementRules.Anchor(restored))));
-        w.SetTitle(child._strings.Intern(request.Title));
+        w.SetTitle(request.Title);
         // The reveal re-applies _revealTopmost (TryRevealDetached): it must be THIS open's value, or a window parked while
         // always-on-top came back topmost after the preference was turned off.
         child._revealTopmost = request.AlwaysOnTop;
@@ -3937,7 +3938,7 @@ public sealed partial class AppHost : IDisposable
     {
         if (!ModalPaintThrottle.ShouldPaintPeer(ReferenceEquals(this, source), _window.IsClosed, IsParked, _window.InModalLoop)) return;
         (_parentHost ?? this)._modalPeerPaints++;
-        Paint(0, keepAlive: true);
+        PaintKeepAlive();
         // An unrevealed pop-out's first frame lands through here too when the main window is the one being dragged: reveal it
         // now rather than after the loop ends. Idempotent and a no-op on every other host.
         if (_revealPending) TryRevealDetached();
@@ -4032,6 +4033,68 @@ public sealed partial class AppHost : IDisposable
         _boundsDirty = false;
         _boundsSettleFrames = 0;
         BoundsChanged.Invoke(now);
+    }
+
+    // ── a rect the app asks of a LiveResize pop-out (IDetachedVideoWindow.SetBounds, MoveTo) ─────────────────────────────
+    //
+    // An app that glides its own window steps it from inside that window's frame (an effect on the frame clock), and that frame is
+    // laid out at the size the window still has. A rect set there was on screen one or two compositions before the content drawn for
+    // it: the mini player's drawer opened with an unpainted, see-through strip of up to 74 px at the lower edge. So the rect is held
+    // for the window's NEXT frame, and that frame is drawn for it the way an edge drag's step is (IPlatformWindow.PaintingAheadOfSize):
+    // laid out at the coming size and presented, and only then does the window take the rect. One frame is one step: what that frame
+    // asks for in its turn is the next frame's. The latest asked wins.
+    private RectF? _askedBounds;    // asked for, and no frame has been drawn for it yet
+    private RectF? _takingBounds;   // the frame being drawn now is drawn for this one
+
+    /// <summary>Where the window stands, or the rect it is on its way to: a caller that has just moved it reads back what it asked for.</summary>
+    private RectF BoundsAsked => _askedBounds ?? _takingBounds ?? _window.OuterBoundsPx;
+
+    /// <summary>UI thread: the window's outer rect from now on. At once where no frame of the window is seen (hidden, minimized, covered, not
+    /// revealed yet), in full screen, and for a window without <see cref="IPlatformWindow.LiveResize"/>; else with its next frame.</summary>
+    private void AskBounds(RectF outerPx)
+    {
+        _askedBounds = null;
+        if (_window.IsClosed) return;
+        if (!_window.LiveResize || _revealPending || _window.IsFullscreen || IsParked) { _window.SetBoundsPx(outerPx); return; }
+        _askedBounds = outerPx;
+        WakeFrame();
+    }
+
+    /// <summary>UI thread: a move alone. A size still on its way goes to the new place.</summary>
+    private void AskOrigin(Point2 outerOriginPx)
+    {
+        if ((_askedBounds ?? _takingBounds) is { } asked) AskBounds(asked with { X = outerOriginPx.X, Y = outerOriginPx.Y });
+        else _window.MoveToPx(outerOriginPx);
+    }
+
+    /// <summary>UI thread: this frame, drawn for the rect the app asked for. The platform asks for the paint from inside the move, before the
+    /// window takes the rect; a rect that leaves the size as it is needs no frame of its own, and the ordinary one follows the move.</summary>
+    private FrameStats PaintIntoAskedBounds(int clicks, bool keepAlive)
+    {
+        RectF rect = _askedBounds!.Value;
+        int epoch = _reconciler.FrameEpoch;
+        _askedBounds = null;
+        _takingBounds = rect;
+        try { _window.SetBoundsPx(rect); }
+        finally { _takingBounds = null; }
+        return _reconciler.FrameEpoch != epoch ? LastStats : Paint(clicks, keepAlive);
+    }
+
+    /// <summary>A repaint from outside the frame loop: the platform's own (<see cref="IPlatformWindow.PaintRequested"/>) or a peer's beat
+    /// (<see cref="PaintModalPeer"/>). In the OS's move/size loop these are the window's only frames, so an asked rect rides them too.</summary>
+    private void PaintKeepAlive()
+    {
+        if (_askedBounds is null || _takingBounds is not null || _inPaint || _window.PaintingAheadOfSize) Paint(0, keepAlive: true);
+        else PaintIntoAskedBounds(0, keepAlive: true);
+    }
+
+    /// <summary>UI thread: no frame will be drawn for the asked rect any more (the window parks, closes, or takes the monitor from the rect it
+    /// has): it takes the rect now.</summary>
+    private void TakeAskedBoundsNow()
+    {
+        if (_askedBounds is not { } rect) return;
+        _askedBounds = null;
+        _window.SetBoundsPx(rect);
     }
 
     // ── detached-window render routing (parent host; runs THROUGH the parent's single render thread) ─────────────────────
@@ -4320,29 +4383,30 @@ public sealed partial class AppHost : IDisposable
         public Action<DetachedOpenTiming>? OnRevealed { get => _child.OnRevealed; set => _child.OnRevealed = value; }
         public double FirstVideoBindMs => _child.FirstVideoBindMs;
         public Action<double>? OnFirstVideoBound { get => _child.OnFirstVideoBound; set => _child.OnFirstVideoBound = value; }
-        public void SetBounds(RectF outerBoundsPx) => _window.SetBoundsPx(outerBoundsPx);
+        public void SetBounds(RectF outerBoundsPx) => _child.AskBounds(outerBoundsPx);
         public void AnimatePresentation(in FluentGpu.Pal.WindowPresentationMotion motion) => _child.AnimatePresentation(in motion);
         // Overrides IDetachedVideoWindow.MoveTo's SetBounds(current-size)-based default: the PAL window has its own
         // pure-move primitive (IPlatformWindow.MoveToPx), so route to it directly and skip the BoundsPx read-back.
-        public void MoveTo(Point2 outerOriginPx) => _window.MoveToPx(outerOriginPx);
+        public void MoveTo(Point2 outerOriginPx) => _child.AskOrigin(outerOriginPx);
         public void Close()
         {
             // Persist a pending resize/move BEFORE the window goes away — the frame-stillness settle may never have run
             // (see AppHost.FlushPendingBoundsChange). Ordered first so the observer still sees a live window rect.
+            _child.TakeAskedBoundsNow();
             _child.FlushPendingBoundsChange();
             _window.CloseWindow();   // WM_CLOSE → IsClosed → reaped by TickDetachedHosts
         }
         // Reads/writes the child host's field so the parent's reaper (which holds the child, not the handle) fires it.
         public Action? OnClosed { get => _child.OnClosed; set => _child.OnClosed = value; }
-        public RectF BoundsPx => _window.OuterBoundsPx;
+        public RectF BoundsPx => _child.BoundsAsked;
         // Fullscreen goes to the CHILD window's own PAL window, never the parent's: the backend resolves the target
         // monitor from THAT window's handle, which is what keeps a pop-out dragged to a second display fullscreening
         // where it already is instead of hopping back to the app's monitor (see IDetachedVideoWindow.SetFullscreen).
         // Guarded on !IsClosed the same way IsOpen is — the reaper runs a frame after the OS destroyed the window, so a
         // late toggle from a still-mounted owner must be inert rather than a call against a dead handle.
-        public void SetFullscreen(bool fullscreen) { if (!_window.IsClosed) _window.SetFullscreen(fullscreen); }
+        public void SetFullscreen(bool fullscreen) { if (!_window.IsClosed) { _child.TakeAskedBoundsNow(); _window.SetFullscreen(fullscreen); } }
         public bool IsFullscreen => !_window.IsClosed && _window.IsFullscreen;
-        public void SetTitle(string title) => _window.SetTitle(_child._strings.Intern(title));
+        public void SetTitle(string title) => _window.SetTitle(title);
         // Same indirection as OnClosed: the reaper samples the CHILD, so the callback must live on the child host.
         public Action<RectF>? BoundsChanged { get => _child.BoundsChanged; set => _child.BoundsChanged = value; }
         // INCIDENT 2026-09: reads/wires the CHILD host's RenderFailed latch/event (SubmitPresentOnRenderThread's
@@ -5655,6 +5719,8 @@ public sealed partial class AppHost : IDisposable
         _inputHooks.GetDragState = ReadDragState;
         _inputHooks.DragPosX = _dragPosX;
         _inputHooks.DragPosY = _dragPosY;
+        _dispatcher.DragDrop.Session.LiveState = _inputHooks.GetDragState;   // a handler without a component scope finds THIS window's drag
+        _dispatcher.DragDrop.Session.LiveEpoch = _dragEpoch;
         // The channel-default mirrors below are process-global, last-writer-wins seams owned by the PRIMARY host: a detached
         // child must not publish them (it would hijack the main window's OS drops / hyperlinks / drag preview) nor clear them.
         if (!_isDetachedChild)
@@ -5899,7 +5965,7 @@ public sealed partial class AppHost : IDisposable
         // hover/press transitions while the frame loop idles). Paint with keepAlive so the device skips its
         // frame-latency throttle wait — otherwise each fires a full vblank-class stall inline on the WndProc thread
         // (the drag-start / live-resize hitch). Live resize still paints synchronously; it just no longer blocks.
-        _window.PaintRequested = () => Paint(0, keepAlive: true);
+        _window.PaintRequested = PaintKeepAlive;
         // Modal-loop peer tick (F093): the OS loop of THIS window suspends every other window's frame loop (it runs inside a
         // DispatchMessage on the one UI thread), so each beat of it also repaints the peers, paint-only and throttled.
         _window.ModalLoopTick = OnModalLoopTick;
@@ -6429,6 +6495,7 @@ public sealed partial class AppHost : IDisposable
             // per drained minimized frame; a frame with nothing drained costs nothing.
             if (drainedPosts || _runtime.HasPending) FlushToQuiescence();
             ApplyPendingFullscreen();   // never painted while parked: a full-screen request made now is applied here
+            TakeAskedBoundsNow();       // and so is a rect whose frame the park swallowed
             _ledgerExit = LedgerFrameExit.Parked;
             LastStats = new FrameStats(0, clicks, 0, Rendered: false) { Fps = _fps, PresentFps = _presentFps, PresentedSequence = this.PresentedSequence, FrameMs = _frameMs };
             // Nothing presented this frame (minimized: Paint never runs) — the next present must not be charged for
@@ -6559,7 +6626,7 @@ public sealed partial class AppHost : IDisposable
         ulong publishedBefore = _renderSeam.PublishSeq;
         _paintWake = wake;   // Paint reads this frame's mask instead of recomputing it (step-up guard, publication gate)
         FrameStats painted;
-        try { painted = Paint(clicks); }
+        try { painted = _askedBounds is null ? Paint(clicks) : PaintIntoAskedBounds(clicks, keepAlive: false); }
         finally { _paintWake = UnknownPaintWake; }
         if (_wakeDiag is not null)
         {
@@ -6810,8 +6877,9 @@ public sealed partial class AppHost : IDisposable
             _reconciler.BeginRenderCensus();
             bool inModalLoop = _window.InModalLoop;
             // A size step painted ahead of the window's rect (IPlatformWindow.PaintingAheadOfSize: Snap, another program's SetWindowPos)
-            // lands on its laid-out bounds as a modal-loop step does: the frame must match the rect it is presented for.
-            Motion.SetLayoutTransitionsSuppressed(MotionSuppressionSource.WindowResize, inModalLoop || _window.PaintingAheadOfSize);
+            // lands on its laid-out bounds as a modal-loop step does: the frame must match the rect it is presented for. Not a rect the app
+            // asked for: that frame is one of the app's own motion, and its layout transitions play as in any frame.
+            Motion.SetLayoutTransitionsSuppressed(MotionSuppressionSource.WindowResize, inModalLoop || (_window.PaintingAheadOfSize && _takingBounds is null));
             if (inModalLoop != _lastInModalLoop)
             {
                 _lastInModalLoop = inModalLoop;

@@ -299,7 +299,7 @@ public sealed class HeadlessWindow : IPlatformWindow
     }
 
     public void SetCursor(CursorId id) => LastCursor = id;
-    public void SetTitle(StringId title) { }
+    public void SetTitle(string title) { }
     public void Show() { ShowObserved?.Invoke(); Shown = true; IsVisible = true; ShowCalls++; }
 
     /// <summary>Test seam: invoked at the start of every <see cref="Show"/>, before the window reads as shown - lets a test
